@@ -91,7 +91,14 @@ struct mock_board_t {
 
 static void test_timer(const char* name,
                        uint32_t clock,
-                       uint32_t bitrate) {
+                       uint32_t bitrate,
+                       uint32_t expected_sample_tick) {
+
+    const uint32_t expected_bit_ticks =
+        clock / bitrate;
+
+    const uint32_t expected_tail_ticks =
+        expected_bit_ticks - expected_sample_tick;
 
     mock_board_t board;
     board.frequency = clock;
@@ -101,14 +108,59 @@ static void test_timer(const char* name,
     assert(engine.attach(&board, bitrate));
     assert(!board.enabled);
 
+    // Verify exact timer reload after registration.
+    assert(engine.timing.ticks_per_bit ==
+           expected_bit_ticks);
+
+    assert(engine.timing.sample_tick ==
+           expected_sample_tick);
+
+    assert(board.reload == expected_sample_tick);
+    assert(board.timer == expected_sample_tick);
+
     can_poc_frame_t frame = {0x123, 1, {0xA5}};
 
     assert(engine.start(&frame, nullptr));
 
+    assert(board.enabled);
+    assert(board.reload == expected_sample_tick);
+
+    unsigned int last_callback_tick = board.ticks;
+    unsigned int expected_interval = expected_sample_tick;
+
     while (engine.active) {
 
         assert(board.ticks < 100000);
+
+        unsigned int previous_callbacks =
+            engine.callbacks;
+
         board.tick();
+
+        if (engine.callbacks != previous_callbacks) {
+
+            assert(engine.callbacks ==
+                   previous_callbacks + 1);
+
+            // Verify exact elapsed ticks between callbacks.
+            assert(board.ticks - last_callback_tick ==
+                   expected_interval);
+
+            last_callback_tick = board.ticks;
+
+            if (engine.active) {
+
+                // Verify the next scheduled interval.
+                expected_interval =
+                    (engine.callbacks % 2 == 0)
+                    ? expected_sample_tick
+                    : expected_tail_ticks;
+
+                // Check the actual integer reload.
+                assert(board.reload == expected_interval);
+                assert(board.timer == expected_interval);
+            }
+        }
     }
 
     // Check successful transmission.
@@ -124,19 +176,22 @@ static void test_timer(const char* name,
     assert(engine.nodes[1].rx.frame.dlc == 1);
     assert(engine.nodes[1].rx.frame.data[0] == 0xA5);
 
-    // Check timing and callback count.
+    // Check the total frame duration.
     assert(engine.bits == 57);
     assert(engine.callbacks == 114);
 
     assert(board.ticks ==
-           57 * (clock / bitrate));
+           57 * expected_bit_ticks);
 
     assert(!board.enabled);
 
-    printf("%s | %u kbit/s | %u ticks | "
-           "%u callbacks | PASS\n",
+    printf("%s | %u kbit/s | "
+           "Sample: %u | Remaining: %u | "
+           "%u ticks | %u callbacks | PASS\n",
            name,
            bitrate / 1000,
+           expected_sample_tick,
+           expected_tail_ticks,
            board.ticks,
            engine.callbacks);
 
@@ -145,16 +200,36 @@ static void test_timer(const char* name,
     assert(board.callback == nullptr);
 }
 
+static void test_unsupported_pic16_bitrate() {
+
+    mock_board_t board;
+    board.frequency = 1000000;
+
+    can_poc_timer_t<mock_board_t> engine;
+
+    assert(!engine.attach(&board, 500000));
+
+    assert(board.callback == nullptr);
+    assert(!board.enabled);
+
+    printf("PIC16 | 500 kbit/s | "
+           "Rejected as expected | PASS\n");
+}
+
 int main() {
 
-    test_timer("Uno", 16000000, 125000);
-    test_timer("Uno", 16000000, 500000);
+    test_timer("Uno", 16000000, 125000, 96);
+    test_timer("Uno", 16000000, 500000, 24);
 
-    test_timer("PIC18", 5000000, 125000);
-    test_timer("PIC18", 5000000, 500000);
+    test_timer("PIC18", 5000000, 125000, 30);
+    test_timer("PIC18", 5000000, 500000, 8);
 
-    test_timer("ESP32", 4000000, 125000);
-    test_timer("ESP32", 4000000, 500000);
+    test_timer("ESP32", 4000000, 125000, 24);
+    test_timer("ESP32", 4000000, 500000, 6);
+
+    test_timer("PIC16", 1000000, 125000, 6);
+
+    test_unsupported_pic16_bitrate();
 
     printf("All CAN timer adapter tests passed.\n");
 

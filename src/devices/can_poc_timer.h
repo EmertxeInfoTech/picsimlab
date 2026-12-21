@@ -50,8 +50,11 @@ struct can_poc_timer_t {
 
     double delay_us(unsigned int ticks) const {
 
-        // Prevent floating-point rounding from
-        // truncating the reload to one tick too few.
+        // TimerChange_us computes an integer uint32_t Reload
+        // from microseconds and the instruction clock frequency.
+        // Adding 0.25 keeps the value inside the intended integer
+        // tick interval, avoiding floating-point truncation to
+        // one tick too few.
         return (ticks + 0.25) * 1e6 / clock_hz;
     }
 
