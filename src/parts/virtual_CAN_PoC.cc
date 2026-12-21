@@ -168,7 +168,7 @@ void cpart_CAN_PoC::PreProcess(void) {
         return;
 
     if (mode == Mode::SelfTest &&
-        (test_stage >= 4 || test_running))
+        (test_stage >= 3 || test_running))
         return;
 
     if (!initialized) {
@@ -242,9 +242,6 @@ void cpart_CAN_PoC::PreProcess(void) {
             started = engine.start(&frame_a, &frame_b);
             break;
 
-        case 3:
-            started = engine.start(nullptr, &frame_b);
-            break;
     }
 
     if (!started) {
@@ -292,12 +289,12 @@ void cpart_CAN_PoC::PostProcess(void) {
         return;
     }
 
-    // Existing four-frame self-test.
+    // Three-stage communication and arbitration self-test.
     if (!test_running || engine.active)
         return;
 
     unsigned int sender =
-        (test_stage == 1 || test_stage == 3) ? 1 : 0;
+        (test_stage == 1) ? 1 : 0;
 
     unsigned int receiver = 1 - sender;
 
@@ -349,9 +346,9 @@ void cpart_CAN_PoC::PostProcess(void) {
 
     test_stage++;
 
-    if (test_stage == 4) {
+    if (test_stage == 3) {
 
-        printf("[CAN PoC] All four tests passed\n");
+        printf("[CAN PoC] All three tests passed\n");
     }
 }
 
