@@ -1,12 +1,19 @@
 #ifndef CAN_POC_TIMER_H
 #define CAN_POC_TIMER_H
 
+#include <chrono>
 #include <cstdint>
 #include <limits>
 
 #include "can_poc_bus.h"
 #include "can_poc_timing.h"
 #include "can_poc_node.h"
+
+// Profile every periodic callback by default. A larger interval enables
+// sampled profiling; zero disables clock reads but keeps the counters.
+#ifndef CAN_POC_PROFILE_EVERY
+#define CAN_POC_PROFILE_EVERY 1
+#endif
 
 template <class Board>
 struct can_poc_timer_t {
@@ -38,6 +45,40 @@ struct can_poc_timer_t {
     uint64_t periodic_acked = 0;
     uint64_t periodic_errors = 0;
 
+    // Cumulative profiling for one continuous-traffic session.
+    // The original callbacks counter is per frame and is unchanged.
+    using profile_clock = std::chrono::steady_clock;
+    static constexpr unsigned int profile_every = CAN_POC_PROFILE_EVERY;
+
+    uint64_t profile_callbacks = 0;
+    uint64_t profile_samples = 0;
+    uint64_t profile_sim_ticks = 0;
+    profile_clock::duration profile_elapsed = profile_clock::duration::zero();
+
+    unsigned int scheduled_ticks = 0;
+    unsigned int profile_countdown = 1;
+
+    double profile_sim_seconds() const {
+        return clock_hz ?
+            static_cast<double>(profile_sim_ticks) / clock_hz : 0.0;
+    }
+
+    double profile_elapsed_us() const {
+        return std::chrono::duration<double, std::micro>(
+            profile_elapsed).count();
+    }
+
+    double profile_us_per_sim_second() const {
+        if (!profile_samples || !profile_sim_ticks)
+            return std::numeric_limits<double>::quiet_NaN();
+
+        // Exact cumulative duration when every callback is measured;
+        // estimated duration when profiling only a subset of callbacks.
+        double estimated_us = profile_elapsed_us() *
+            (static_cast<double>(profile_callbacks) / profile_samples);
+        return estimated_us / profile_sim_seconds();
+    }
+
     // Optional observer for virtual output pins.
     void (*observe)(void*, const can_poc_bus_t&) = nullptr;
     void* observer_arg = nullptr;
@@ -56,6 +97,13 @@ struct can_poc_timer_t {
         // tick interval, avoiding floating-point truncation to
         // one tick too few.
         return (ticks + 0.25) * 1e6 / clock_hz;
+    }
+
+    // Track the interval actually scheduled, in integer simulator ticks.
+    // It is accounted for when that interval's callback fires.
+    void schedule_ticks(unsigned int ticks) {
+        scheduled_ticks = ticks;
+        pboard->TimerChange_us(timer_id, delay_us(ticks));
     }
 
     static void timer_callback(void* arg) {
@@ -162,9 +210,7 @@ struct can_poc_timer_t {
         // Drive SOF immediately.
         drive_nodes();
 
-        pboard->TimerChange_us(
-            timer_id,
-            delay_us(timing.sample_tick));
+        schedule_ticks(timing.sample_tick);
 
         pboard->TimerSetState(timer_id, 1);
 
@@ -227,12 +273,45 @@ struct can_poc_timer_t {
         periodic_acked = 0;
         periodic_errors = 0;
 
+        profile_callbacks = 0;
+        profile_samples = 0;
+        profile_sim_ticks = 0;
+        profile_elapsed = profile_clock::duration::zero();
+        profile_countdown = 1;
+
         periodic = true;
 
         return start_periodic_frame();
     }
 
     void on_timer() {
+
+        // Only profile continuous traffic. Count idle-interval callbacks
+        // too, because they prepare and start the next periodic frame.
+        if (!periodic) {
+            process_timer();
+            return;
+        }
+
+        profile_callbacks++;
+        profile_sim_ticks += scheduled_ticks;
+
+        if (profile_every == 0 || --profile_countdown != 0) {
+            process_timer();
+            return;
+        }
+
+        profile_countdown = profile_every;
+        const auto begin = profile_clock::now();
+        process_timer();
+        const auto end = profile_clock::now();
+
+        profile_elapsed += end - begin;
+        profile_samples++;
+    }
+
+    // Original timer work, kept separate so all early returns are measured.
+    void process_timer() {
 
         if (!active) {
 
@@ -254,10 +333,8 @@ struct can_poc_timer_t {
 
             sample_phase = false;
 
-            pboard->TimerChange_us(
-                timer_id,
-                delay_us(timing.ticks_per_bit -
-                         timing.sample_tick));
+            schedule_ticks(timing.ticks_per_bit -
+                           timing.sample_tick);
 
         } else {
 
@@ -321,9 +398,7 @@ struct can_poc_timer_t {
                             1 - periodic_sender;
 
                         // Wait until the next 1 ms boundary.
-                        pboard->TimerChange_us(
-                            timer_id,
-                            delay_us(idle_ticks));
+                        schedule_ticks(idle_ticks);
 
                         return;
                     }
@@ -346,9 +421,7 @@ struct can_poc_timer_t {
 
             sample_phase = true;
 
-            pboard->TimerChange_us(
-                timer_id,
-                delay_us(timing.sample_tick));
+            schedule_ticks(timing.sample_tick);
         }
     }
 

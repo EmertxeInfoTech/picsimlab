@@ -129,7 +129,14 @@ void cpart_CAN_PoC::report_periodic(
         "Started: %llu | "
         "Completed: %llu | "
         "ACKed: %llu | "
-        "Errors: %llu\n",
+        "Errors: %llu | "
+        "Timer callbacks: %llu | "
+        "Timed callbacks: %llu | "
+        "Profile every: %u | "
+        "Sim ticks: %llu | "
+        "Sim seconds: %.6f | "
+        "Measured callback us: %.3f | "
+        "CAN us/sim s: %.3f\n",
 
         reason,
         static_cast<unsigned int>(bitrate),
@@ -144,7 +151,17 @@ void cpart_CAN_PoC::report_periodic(
             engine.periodic_acked),
 
         static_cast<unsigned long long>(
-            engine.periodic_errors));
+            engine.periodic_errors),
+        static_cast<unsigned long long>(
+            engine.profile_callbacks),
+        static_cast<unsigned long long>(
+            engine.profile_samples),
+        engine.profile_every,
+        static_cast<unsigned long long>(
+            engine.profile_sim_ticks),
+        engine.profile_sim_seconds(),
+        engine.profile_elapsed_us(),
+        engine.profile_us_per_sim_second());
 
     fflush(stdout);
 }
