@@ -106,22 +106,22 @@ public:
     /**
      * @brief Get part input count
      */
-    int GetInputCount(void);
+    unsigned int GetInputCount(void);
 
     /**
      * @brief Get part input
      */
-    input_t* GetInput(int n);
+    input_t* GetInput(unsigned int n);
 
     /**
      * @brief Get part output count
      */
-    int GetOutputCount(void);
+    unsigned int GetOutputCount(void);
 
     /**
      * @brief Get part input
      */
-    output_t* GetOutput(int n);
+    output_t* GetOutput(unsigned int n);
 
     /**
      * @brief  Reset part status
@@ -190,6 +190,11 @@ public:
      * @brief  Return the number of fields in preferences
      */
     virtual int PreferencesNumberFields(void) = 0;
+
+    /**
+     * @brief  Return the names of the fields in preferences
+     */
+    virtual std::string GetPreferencesStr(void) = 0;
 
     /**
      * @brief  return the input ids numbers of names used in input map
@@ -314,6 +319,11 @@ public:
     virtual void LoadPartImage(void);
 
     /**
+     * @brief  Free and reload part image using current orientation and scale
+     */
+    void ReloadPartImage(void);
+
+    /**
      * @brief  Return the orientation to draw
      */
     int GetOrientation(void);
@@ -363,12 +373,12 @@ public:
      */
     void SetAlwaysUpdate(int sau);
 
-    const int GetPCWCount(void);
+    int GetPCWCount(void);
     const PCWProp* GetPCWProperties(void);
 
-    const int GetPinCount(void) { return PinCount; };
+    int GetPinCount(void) { return PinCount; };
     unsigned char* GetPins(void) { return Pins; };
-    const int GetPinCtrlCount(void) { return PinCtrlCount; };
+    int GetPinCtrlCount(void) { return PinCtrlCount; };
     const unsigned char* GetPinsCtrl(void) { return PinsCtrl; };
 
 protected:
@@ -377,13 +387,13 @@ protected:
      */
     virtual void RegisterRemoteControl(void) {};
 
-    int id;                         ///< part ID
+    unsigned int id;                ///< part ID
     input_t input[MAX_IDS];         ///< input map elements
     input_t* input_ids[MAX_IDS];    ///< input map elements by id order
     output_t output[MAX_IDS];       ///< output map elements
     output_t* output_ids[MAX_IDS];  ///< output map elements by id order
-    int inputc;                     ///< input map elements counter
-    int outputc;                    ///< output map elements counter
+    unsigned int inputc;            ///< input map elements counter
+    unsigned int outputc;           ///< output map elements counter
     unsigned int Height;            ///< Height of part
     unsigned int Width;             ///< Width of part
     int X;                          ///< X position of part

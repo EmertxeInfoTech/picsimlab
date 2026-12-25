@@ -230,6 +230,16 @@ int CPWindow6::CreateProject(const std::string ide_, const std::string framework
                              const std::string prjdir, const int operation_) {
     std::string board_ = PICSimLab.GetBoard()->GetName();
     std::string processor_ = PICSimLab.GetBoard()->GetProcessorName();
+    char prj_name[512];
+
+    if (strlen(strrchr(prjdir.c_str(), '/')) > 2) {
+        strncpy(prj_name, strrchr(prjdir.c_str(), '/'), 511);
+    } else {
+        char stmp[512];
+        strncpy(stmp, prjdir.c_str(), 511);
+        stmp[strlen(stmp) - 1] = 0;
+        strncpy(prj_name, strrchr(stmp, '/') + 1, 511);
+    }
 
     if (!strstr(GetExampleList(ide_, framework_), ctemplate_.c_str()) || !ctemplate_.compare("N/A")) {
         PICSimLab.RegisterError("PICSimLab", std::string("Invalid code template: ") + ctemplate_);
@@ -346,7 +356,7 @@ int CPWindow6::CreateProject(const std::string ide_, const std::string framework
                     ftype = "bin";
                 } else if (!board_.compare("ESP32-DevKitC")) {
                     pioboard = "esp32dev";
-                    pioplatform = "espressif32 @ 7.1.3";
+                    pioplatform = "espressif32 @ 9.0.0";
                     if (!framework_.compare("Arduino")) {
                         pioframework = "arduino";
                         tbreak = "setup";
@@ -361,7 +371,7 @@ int CPWindow6::CreateProject(const std::string ide_, const std::string framework
                     ftype = "bin";
                 } else if (!board_.compare("ESP32-C3-DevKitC-02")) {
                     pioboard = "esp32-c3-devkitc-02";
-                    pioplatform = "espressif32 @ 7.1.3";
+                    pioplatform = "espressif32 @ 9.0.0";
                     if (!framework_.compare("Arduino")) {
                         pioframework = "arduino";
                         tbreak = "setup";
@@ -490,6 +500,27 @@ int CPWindow6::CreateProject(const std::string ide_, const std::string framework
 
                 fclose(fpio);
 
+                // extensions
+                PICSimLab.SystemCmd(PSC_CREATEDIR, (prjdir + ".vscode").c_str());
+                FILE* fext = fopen_UTF8((prjdir + ".vscode/extensions.json").c_str(), "w");
+                if (fext == NULL) {
+                    PICSimLab.RegisterError("PICSimLab",
+                                            std::string("File ") + prjdir + ".vscode/extensions.json can't be open!");
+                    return 1;
+                }
+                fprintf(fext, pio_extensions);
+                fclose(fext);
+
+                // workspace
+                FILE* fwork = fopen_UTF8((prjdir + prj_name + ".code-workspace").c_str(), "w");
+                if (fwork == NULL) {
+                    PICSimLab.RegisterError("PICSimLab",
+                                            std::string("File ") + prjdir + ".vscode/extensions.json can't be open!");
+                    return 1;
+                }
+                fprintf(fwork, pio_workspace);
+                fclose(fwork);
+
                 // test
                 if (pio_test) {
                     FILE* ftest = fopen_UTF8((prjdir + "test/test_custom_runner.py").c_str(), "w");
@@ -522,16 +553,6 @@ int CPWindow6::CreateProject(const std::string ide_, const std::string framework
                 } else {
                     std::string fzip = PICSimLab.GetSharePath() + "prj_wizard/mplabx.zip";
                     PICSimLab.SystemCmd(PSC_UNZIPDIR, fzip.c_str(), (void*)((const char*)prjdir.c_str()));
-                }
-                char prj_name[512];
-
-                if (strlen(strrchr(prjdir.c_str(), '/')) > 2) {
-                    strncpy(prj_name, strrchr(prjdir.c_str(), '/'), 511);
-                } else {
-                    char stmp[512];
-                    strncpy(stmp, prjdir.c_str(), 511);
-                    stmp[strlen(stmp) - 1] = 0;
-                    strncpy(prj_name, strrchr(stmp, '/') + 1, 511);
                 }
 
                 // board selection

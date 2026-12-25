@@ -392,7 +392,7 @@ void cboard_C3_DevKitC::EvKeyRelease(unsigned int key, unsigned int mask) {}
 // Event on the board
 
 void cboard_C3_DevKitC::EvMouseButtonPress(unsigned int button, unsigned int x, unsigned int y, unsigned int state) {
-    int i;
+    unsigned int i;
 
     // search for the input area which owner the event
     for (i = 0; i < inputc; i++) {
@@ -437,7 +437,7 @@ void cboard_C3_DevKitC::EvMouseButtonPress(unsigned int button, unsigned int x, 
 // Event on the board
 
 void cboard_C3_DevKitC::EvMouseButtonRelease(unsigned int button, unsigned int x, unsigned int y, unsigned int state) {
-    int i;
+    unsigned int i;
 
     // search for the input area which owner the event
     for (i = 0; i < inputc; i++) {
@@ -470,7 +470,7 @@ void cboard_C3_DevKitC::EvMouseButtonRelease(unsigned int button, unsigned int x
 // This is the critical code for simulator running speed
 
 void cboard_C3_DevKitC::Draw(void) {
-    int i;
+    unsigned int i;
 
     PICSimLab.CanvasCmd({.cmd = CC_INIT, .Init{Scale, Scale, 0}});  // initialize draw context
     PICSimLab.CanvasCmd({.cmd = CC_SETFONTWEIGHT, .SetFontWeight{CC_FONTWEIGHT_BOLD}});
@@ -811,13 +811,10 @@ void cboard_C3_DevKitC::PinsExtraConfig(int cfg) {
             // func=%3i\n", gpio, function);
 
             switch (function) {
-                /*
-                case 9:  // HSPIQ
-                    master_spi[0].cipo_pin =
-                io2pin(gpio);
-                    master_spi[0].ctrl_on =
-                1; break;
-                 */
+                case 64:  // FSPIQ
+                    master_spi[0].cipo_pin = io2pin(gpio);
+                    master_spi[0].ctrl_on = 1;
+                    break;
                 case 6:  // U0RXD
                     master_uart[0].rx_pin = io2pin(gpio);
                     master_uart[0].ctrl_on = 1;
@@ -865,26 +862,26 @@ void cboard_C3_DevKitC::PinsExtraConfig(int cfg) {
             // func=%3i\n", gpio, function);
 
             switch (function) {
-                /*
-                case 8:  // HSPICLK
-                    master_spi[0].sck_pin =
-                io2pin(gpio);
-                    master_spi[0].ctrl_on =
-                1; break; case 9:  // HSPIQ
-                    master_spi[0].cipo_pin =
-                io2pin(gpio);
-                    master_spi[0].ctrl_on =
-                1; break; case 10:  // HSPID
-                    master_spi[0].copi_pin =
-                io2pin(gpio);
-                    master_spi[0].ctrl_on =
-                1; break; case 11:  //
-                HSPICS0
-                    master_spi[0].cs_pin[0]
-                = io2pin(gpio);
-                    master_spi[0].ctrl_on =
-                1; break;
-                  */
+                case 63:  // FSPICLK
+                    master_spi[0].sck_pin = io2pin(gpio);
+                    master_spi[0].ctrl_on = 1;
+                    break;
+                case 65:  // FSPID
+                    master_spi[0].copi_pin = io2pin(gpio);
+                    master_spi[0].ctrl_on = 1;
+                    break;
+                case 68:  // FSPICS0
+                    master_spi[0].cs_pin[0] = io2pin(gpio);
+                    master_spi[0].ctrl_on = 1;
+                    break;
+                case 69:  // FSPICS1
+                    master_spi[0].cs_pin[1] = io2pin(gpio);
+                    master_spi[0].ctrl_on = 1;
+                    break;
+                case 70:  // FSPICS2
+                    master_spi[0].cs_pin[2] = io2pin(gpio);
+                    master_spi[0].ctrl_on = 1;
+                    break;
                 case 6:  // U0TXD
                     master_uart[0].tx_pin = io2pin(gpio);
                     master_uart[0].ctrl_on = 1;
@@ -1032,6 +1029,24 @@ void cboard_C3_DevKitC::PinsExtraConfig(int cfg) {
                         }*/
                     break;
                 case 2:
+                    switch (gpio) {
+                        case 2:  // FSPIQ
+                            master_spi[0].cipo_pin = IO2;
+                            master_spi[0].ctrl_on = 1;
+                            break;
+                        case 6:  // FSPICLK
+                            master_spi[0].sck_pin = IO6;
+                            master_spi[0].ctrl_on = 1;
+                            break;
+                        case 7:  // FSPID
+                            master_spi[0].copi_pin = IO7;
+                            master_spi[0].ctrl_on = 1;
+                            break;
+                        case 10:  // FSPICS0
+                            master_spi[0].cs_pin[0] = IO10;
+                            master_spi[0].ctrl_on = 1;
+                            break;
+                    }
                     break;
                 case 3:
                     break;
@@ -1077,7 +1092,7 @@ void cboard_C3_DevKitC::PinsExtraConfig(int cfg) {
     }
 }
 
-std::string cboard_C3_DevKitC::MGetPinName(int pin) {
+std::string cboard_C3_DevKitC::MGetPinName(unsigned int pin) {
     std::string pinname = "error";
 
     switch (pin) {
@@ -1176,11 +1191,11 @@ std::string cboard_C3_DevKitC::MGetPinName(int pin) {
     return pinname;
 }
 
-int cboard_C3_DevKitC::MGetPinCount(void) {
+unsigned int cboard_C3_DevKitC::MGetPinCount(void) {
     return 30;
 }
 
-void cboard_C3_DevKitC::MSetAPin(int pin, float value) {
+void cboard_C3_DevKitC::MSetAPin(unsigned int pin, float value) {
     if (!pin)
         return;
     if ((pins[pin - 1].avalue != value)) {

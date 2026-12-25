@@ -436,7 +436,8 @@ void CPICSimLab::EndSimulation(int saveold, const char* newpath) {
 
     // write memory
     if (Instance) {
-        snprintf(fname, sizeof(fname), "%s/mdump_%s_%s_%i.hex", home, boards_list[lab_].name_, (const char*)proc_.c_str(), Instance);
+        snprintf(fname, sizeof(fname), "%s/mdump_%s_%s_%i.hex", home, boards_list[lab_].name_,
+                 (const char*)proc_.c_str(), Instance);
     } else {
         snprintf(fname, sizeof(fname), "%s/mdump_%s_%s.hex", home, boards_list[lab_].name_, (const char*)proc_.c_str());
     }
@@ -540,17 +541,18 @@ void CPICSimLab::EndSimulation(int saveold, const char* newpath) {
 // legacy format support before 0.8.2
 static const char old_board_names[6][20] = {"Breadboard", "McLab1", "K16F", "McLab2", "PICGenios", "Arduino_Uno"};
 
-void CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme) {
+int CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme, const int save_old) {
     char home[1024];
     char fzip[1280];
 
     if (!SystemCmd(PSC_FILEEXISTS, fnpzw.c_str())) {
         RegisterError("PICSimLab", "File " + fnpzw + " not found!");
-        return;
+        return 1;
     }
+
     if (fnpzw.find(".pzw") == std::string::npos) {
         RegisterError("PICSimLab", "File " + fnpzw + " is not a .pzw file!");
-        return;
+        return 2;
     }
     // write options
 
@@ -573,7 +575,7 @@ void CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme) {
 
     SystemCmd(PSC_UNZIPDIR, fnpzw.c_str(), fzip);
 
-    EndSimulation(0, fnpzw.c_str());
+    EndSimulation(save_old, fnpzw.c_str());
 
     SetWorkspaceFileName(fnpzw);
 
@@ -593,7 +595,7 @@ void CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme) {
     char line[1024];
     if (LoadFromFile(prefsw, fzip)) {
         for (lc = 0; lc < (int)prefsw.size(); lc++) {
-            strncpy(line, prefsw.at(lc).c_str(), 1023);
+            snprintf(line, sizeof(line), "%s", prefsw.at(lc).c_str());
             name = strtok_r(line, "\t= ", &saveptr);
             strtok_r(NULL, " ", &saveptr);
             value = strtok_r(NULL, "\"", &saveptr);
@@ -629,8 +631,8 @@ void CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme) {
 #ifndef LEGACY081
             SavePrefs(name, value);
 #else
-            strncpy(name_, name, 99);
-            strncpy(value_, value, 399);
+            snprintf(name_, sizeof(name_), "%s", name);
+            snprintf(value_, sizeof(value_), "%s", value);
 
             // legacy mode compatibility
             if (!strcmp(name_, "lab")) {
@@ -638,6 +640,11 @@ void CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme) {
 
                 strcpy(name_, "picsimlab_lab");
                 sscanf(value_, "%i", &llab);
+
+                if (llab < 0 || llab >= (int)(sizeof(old_board_names) / sizeof(old_board_names[0]))) {
+                    llab = 0;
+                    continue;  // not a legacy board index
+                }
 
                 strcpy(value_, old_board_names[llab]);
 
@@ -748,14 +755,16 @@ void CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme) {
     need_resize = 1;
 
     char code_src[512];
-    strncpy(code_src, pboard->GetPWActiveProject().c_str(), 511);
+    snprintf(code_src, sizeof(code_src), "%s", pboard->GetPWActiveProject().c_str());
 
     char* ptr = strstr(code_src, "picsimlab_workspace");
-    if (ptr && PICSimLab.SystemCmd(PSC_DIREXISTS, PICSimLab.GetPzwTmpdir())) {
+    if (ptr && (ptr > code_src) && PICSimLab.SystemCmd(PSC_DIREXISTS, PICSimLab.GetPzwTmpdir())) {
         char buff[1023];
-        strcpy(buff, PICSimLab.GetPzwTmpdir());
-        strcat(buff, ptr - 1);
-        strcpy(code_src, buff);
+        strncpy(buff, PICSimLab.GetPzwTmpdir(), sizeof(buff) - 1);
+        buff[sizeof(buff) - 1] = 0;
+        strncat(buff, ptr - 1, sizeof(buff) - strlen(buff) - 1);
+        strncpy(code_src, buff, sizeof(code_src) - 1);
+        code_src[sizeof(code_src) - 1] = 0;
         pboard->SetPWActiveProject(code_src);
     }
 
@@ -784,9 +793,10 @@ void CPICSimLab::LoadWorkspace(std::string fnpzw, const int show_readme) {
             }
         }
     }
+    return 0;
 }
 
-int CPICSimLab::SaveWorkspace(std::string fnpzw) {
+int CPICSimLab::SaveWorkspace(std::string fnpzw, const int override) {
     char tmpdir[1024];
     char home[1024];
     char fname[2048];
@@ -794,7 +804,7 @@ int CPICSimLab::SaveWorkspace(std::string fnpzw) {
     char code_src[512];
 
 #if !defined(__EMSCRIPTEN__)
-    if (SystemCmd(PSC_FILEEXISTS, fnpzw.c_str())) {
+    if (SystemCmd(PSC_FILEEXISTS, fnpzw.c_str()) && !override) {
         char bname[512];
         SystemCmd(PSC_BASENAME, fnpzw.c_str(), bname);
         if (!SystemCmd(PSC_SHOWDIALOG, (std::string("Overwriting file: ") + bname + "?").c_str())) {
@@ -823,12 +833,13 @@ int CPICSimLab::SaveWorkspace(std::string fnpzw) {
         SystemCmd(PSC_REMOVEDIR, codedir);
     }
 
-    memcpy(home, tmpdir, 1023);
-    strncat(home, "/picsimlab_workspace", 1023);
+    strncpy(home, tmpdir, sizeof(home) - 1);
+    home[sizeof(home) - 1] = 0;
+    strncat(home, "/picsimlab_workspace", sizeof(home) - strlen(home) - 1);
 
     SystemCmd(PSC_CREATEDIR, home);
 
-    strncpy(code_src, pboard->GetPWActiveProject().c_str(), 511);
+    snprintf(code_src, sizeof(code_src), "%s", pboard->GetPWActiveProject().c_str());
 
 #ifdef _WIN_
     char* code_src_p = code_src;
@@ -844,12 +855,19 @@ int CPICSimLab::SaveWorkspace(std::string fnpzw) {
         char code_dst[512];
 
         code_dst[0] = 0;
-        if (strlen(strrchr(code_src, '/')) > 2) {
-            strncpy(code_dst, strrchr(code_src, '/') + 1, 511);
+        char* last_slash = strrchr(code_src, '/');
+        if (last_slash && (strlen(last_slash) > 2)) {
+            snprintf(code_dst, sizeof(code_dst), "%s", last_slash + 1);
         } else {
-            strncpy(fname, code_src, 512);
-            fname[strlen(fname) - 1] = 0;
-            strncpy(code_dst, strrchr(fname, '/') + 1, 511);
+            snprintf(code_dst, sizeof(code_dst), "%s", code_src);
+            size_t code_dst_len = strlen(code_dst);
+            if (code_dst_len > 0) {
+                code_dst[code_dst_len - 1] = 0;
+            }
+            last_slash = strrchr(code_dst, '/');
+            if (last_slash) {
+                memmove(code_dst, last_slash + 1, strlen(last_slash + 1) + 1);
+            }
         }
         snprintf(fname, 2047, "%s/code/%s/", home, code_dst);
 
@@ -861,11 +879,13 @@ int CPICSimLab::SaveWorkspace(std::string fnpzw) {
         if (!pboard->GetPWProjectType().compare("PlatformIO IDE for VSCode")) {
             snprintf(fname, sizeof(fname), "%s/code/%s/.pio", home, code_dst);
             SystemCmd(PSC_REMOVEDIR, fname);
-            snprintf(fname, sizeof(fname), "%s/code/%s/.vscode", home, code_dst);
-            SystemCmd(PSC_REMOVEDIR, fname);
             snprintf(fname, sizeof(fname), "%s/code/%s/test/__pycache__", home, code_dst);
             SystemCmd(PSC_REMOVEDIR, fname);
 
+            snprintf(fname, sizeof(fname), "%s/code/%s/.vscode/c_cpp_properties.json", home, code_dst);
+            SystemCmd(PSC_REMOVEFILE, fname);
+            snprintf(fname, sizeof(fname), "%s/code/%s/.vscode/launch.json", home, code_dst);
+            SystemCmd(PSC_REMOVEFILE, fname);
             snprintf(fname, sizeof(fname), "%s/code/%s/sdkconfig.PICSimLab", home, code_dst);
             SystemCmd(PSC_REMOVEFILE, fname);
         } else if (!pboard->GetPWProjectType().compare("MPLAB X IDE")) {
@@ -1130,8 +1150,9 @@ void CPICSimLab::Configure(const char* home, int use_default_board, int create, 
                 }
 
                 if (!strcmp(name, "picsimlab_debug")) {
-                    int debug_ = 0;
 #ifndef NO_DEBUG
+                    int debug_ = 0;
+
                     if (ParseIntPref(pvalue, debug_)) {
                         if (disable_debug) {
                             debug_ = 0;
@@ -1276,19 +1297,19 @@ void CPICSimLab::Configure(const char* home, int use_default_board, int create, 
             RegisterError("PICSimLab:", std::string("File Not found \n\"") + lfile + "\"\n loading default.");
             if (Instance && !HOME.compare(home)) {
                 snprintf(fname, sizeof(fname), "%s/mdump_%s_%s_%i.hex", home, boards_list[lab].name_,
-                        (const char*)pboard->GetProcessorName().c_str(), Instance);
+                         (const char*)pboard->GetProcessorName().c_str(), Instance);
             } else {
                 snprintf(fname, sizeof(fname), "%s/mdump_%s_%s.hex", home, boards_list[lab].name_,
-                        (const char*)pboard->GetProcessorName().c_str());
+                         (const char*)pboard->GetProcessorName().c_str());
             }
         }
     } else {
         if (Instance && !HOME.compare(home)) {
             snprintf(fname, sizeof(fname), "%s/mdump_%s_%s_%i.hex", home, boards_list[lab].name_,
-                    (const char*)pboard->GetProcessorName().c_str(), Instance);
+                     (const char*)pboard->GetProcessorName().c_str(), Instance);
         } else {
             snprintf(fname, sizeof(fname), "%s/mdump_%s_%s.hex", home, boards_list[lab].name_,
-                    (const char*)pboard->GetProcessorName().c_str());
+                     (const char*)pboard->GetProcessorName().c_str());
         }
     }
 
@@ -1453,8 +1474,8 @@ int CPICSimLab::LoadHexFile(std::string fname, const int saveold) {
 
     if (GetNeedReboot()) {
         char cmd[4096];
-        snprintf(cmd, sizeof(cmd), " %s %s \"%s\"", boards_list[GetLab()].name_, (const char*)GetBoard()->GetProcessorName().c_str(),
-                (const char*)fname.c_str());
+        snprintf(cmd, sizeof(cmd), " %s %s \"%s\"", boards_list[GetLab()].name_,
+                 (const char*)GetBoard()->GetProcessorName().c_str(), (const char*)fname.c_str());
         EndSimulation(saveold, cmd);
     }
 

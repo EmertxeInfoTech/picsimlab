@@ -234,19 +234,29 @@ unsigned short cpart_MPU6050::GetOutputId(char* name) {
     return INVALID_ID;
 }
 
+std::string cpart_MPU6050::GetPreferencesStr(void) {
+    return "input_pin:SCL, input_pin:SDA, input_pin:XDA, input_pin:XCL, input_pin:AD0, output_pin:INT, value_accel_x, value_accel_y, value_accel_z, value_gyro_x, value_gyro_y, value_gyro_z";
+}
+
 std::string cpart_MPU6050::WritePreferences(void) {
     char prefs[256];
 
-    snprintf(prefs, sizeof(prefs), "%hhu,%hhu,%hhu,%hhu,%hhu,%hhu", mpu_pins[0], mpu_pins[1], mpu_pins[2], mpu_pins[3], mpu_pins[4],
-            mpu_pins[5]);
+    snprintf(prefs, sizeof(prefs), "%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu", mpu_pins[0],
+             mpu_pins[1], mpu_pins[2], mpu_pins[3], mpu_pins[4], mpu_pins[5], getValues(0), getValues(1), getValues(2),
+             getValues(3), getValues(4), getValues(5));
 
     return prefs;
 }
 
 int cpart_MPU6050::ReadPreferences(std::string value) {
-    int ret = sscanf(value.c_str(), "%hhu,%hhu,%hhu,%hhu,%hhu,%hhu", &mpu_pins[0], &mpu_pins[1], &mpu_pins[2],
-                     &mpu_pins[3], &mpu_pins[4], &mpu_pins[5]);
+    unsigned char regval[6] = {0};
+    int ret = sscanf(value.c_str(), "%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu,%hhu", &mpu_pins[0],
+                     &mpu_pins[1], &mpu_pins[2], &mpu_pins[3], &mpu_pins[4], &mpu_pins[5], &regval[0], &regval[1],
+                     &regval[2], &regval[3], &regval[4], &regval[5]);
 
+    for (int i = 0; i < 6; i++) {
+        setMpuReg(i, regval[i]);
+    }
     Reset();
     return ret;
 }
@@ -307,7 +317,7 @@ void cpart_MPU6050::Process(void) {
 void cpart_MPU6050::PostProcess(void) {
     if (mpu.update) {
         mpu.update = 0;
-        for (int i = 0; i < outputc; i++) {
+        for (unsigned int i = 0; i < outputc; i++) {
             output[i].update = 1;
         }
     }

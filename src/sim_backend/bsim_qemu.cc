@@ -353,6 +353,9 @@ bsim_qemu::bsim_qemu(void) {
     ConfEnableSerial = 1;
     ConfigWaitGdb = 0;
 
+    freq = 1000000.0f;
+    inc_ns = 1000;
+
     bitbang_i2c_ctrl_init(&master_i2c[0], this);
     bitbang_i2c_ctrl_init(&master_i2c[1], this);
     bitbang_spi_ctrl_init(&master_spi[0], this);
@@ -448,12 +451,12 @@ void bsim_qemu::EvThreadRun(void) {
     char* resp = serial_port_list();
 
 #define ARGMAX 100
-
+#define ARGSIZE 3072
     char* argv[ARGMAX];
     int argc = 0;
 
     for (int i = 0; i < ARGMAX; i++) {
-        argv[i] = (char*)malloc(1024);
+        argv[i] = (char*)malloc(ARGSIZE);
         argv[i][0] = 0;
     }
 
@@ -501,7 +504,7 @@ void bsim_qemu::EvThreadRun(void) {
         }
 
         strcpy(argv[argc++], "-drive");
-        snprintf(argv[argc++], 1024, "file=%s,if=pflash,format=raw", fname_);
+        snprintf(argv[argc++], ARGSIZE, "file=%s,if=pflash,format=raw", fname_);
 
         // strcpy(argv[argc++], "-d");
         // strcpy(argv[argc++], "unimp");
@@ -552,12 +555,13 @@ void bsim_qemu::EvThreadRun(void) {
                     char dname[2048];
 
                     if (PICSimLab.GetInstanceNumber()) {
-                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s_%i.bin", (const char*)PICSimLab.GetHomePath().c_str(),
-                                boards_list[PICSimLab.GetLab()].name_, (const char*)GetProcessorName().c_str(),
-                                PICSimLab.GetInstanceNumber());
+                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s_%i.bin",
+                                 (const char*)PICSimLab.GetHomePath().c_str(), boards_list[PICSimLab.GetLab()].name_,
+                                 (const char*)GetProcessorName().c_str(), PICSimLab.GetInstanceNumber());
                     } else {
-                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s.bin", (const char*)PICSimLab.GetHomePath().c_str(),
-                                boards_list[PICSimLab.GetLab()].name_, (const char*)GetProcessorName().c_str());
+                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s.bin",
+                                 (const char*)PICSimLab.GetHomePath().c_str(), boards_list[PICSimLab.GetLab()].name_,
+                                 (const char*)GetProcessorName().c_str());
                     }
 
                     if (strcmp(dname, fname_)) {
@@ -674,13 +678,13 @@ void bsim_qemu::EvThreadRun(void) {
         strcpy(argv[argc++], (const char*)fullpath.c_str());
 
         strcpy(argv[argc++], "-drive");
-        snprintf(argv[argc++], 1024, "file=%s,if=mtd,format=raw", fname_);
+        snprintf(argv[argc++], ARGSIZE, "file=%s,if=mtd,format=raw", fname_);
 
         strcpy(argv[argc++], "-drive");
-        snprintf(argv[argc++], 1024, "file=%s,if=none,format=raw,id=efuse", fnefuse);
+        snprintf(argv[argc++], ARGSIZE, "file=%s,if=none,format=raw,id=efuse", fnefuse);
 
         strcpy(argv[argc++], "-global");
-        snprintf(argv[argc++], 1024, "driver=nvram.esp32.efuse,property=drive,value=efuse");
+        snprintf(argv[argc++], ARGSIZE, "driver=nvram.esp32.efuse,property=drive,value=efuse");
     } else if (SimType == QEMU_SIM_ESP32_C3) {
         if (!load_qemu_lib("libqemu-riscv32")) {
             PICSimLab.RegisterError("Qemu-esp32", "Error loading libqemu-riscv32");
@@ -724,12 +728,13 @@ void bsim_qemu::EvThreadRun(void) {
                     char dname[2048];
 
                     if (PICSimLab.GetInstanceNumber()) {
-                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s_%i.bin", (const char*)PICSimLab.GetHomePath().c_str(),
-                                boards_list[PICSimLab.GetLab()].name_, (const char*)GetProcessorName().c_str(),
-                                PICSimLab.GetInstanceNumber());
+                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s_%i.bin",
+                                 (const char*)PICSimLab.GetHomePath().c_str(), boards_list[PICSimLab.GetLab()].name_,
+                                 (const char*)GetProcessorName().c_str(), PICSimLab.GetInstanceNumber());
                     } else {
-                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s.bin", (const char*)PICSimLab.GetHomePath().c_str(),
-                                boards_list[PICSimLab.GetLab()].name_, (const char*)GetProcessorName().c_str());
+                        snprintf(dname, sizeof(dname), "%s/mdump_%s_%s.bin",
+                                 (const char*)PICSimLab.GetHomePath().c_str(), boards_list[PICSimLab.GetLab()].name_,
+                                 (const char*)GetProcessorName().c_str());
                     }
 
                     if (strcmp(dname, fname_)) {
@@ -848,13 +853,13 @@ void bsim_qemu::EvThreadRun(void) {
         strcpy(argv[argc++], (const char*)fullpath.c_str());
 
         strcpy(argv[argc++], "-drive");
-        snprintf(argv[argc++], 1024, "file=%s,if=mtd,format=raw", fname_);
+        snprintf(argv[argc++], ARGSIZE, "file=%s,if=mtd,format=raw", fname_);
 
         strcpy(argv[argc++], "-drive");
-        snprintf(argv[argc++], 1024, "file=%s,if=none,format=raw,id=efuse", fnefuse);
+        snprintf(argv[argc++], ARGSIZE, "file=%s,if=none,format=raw,id=efuse", fnefuse);
 
         strcpy(argv[argc++], "-global");
-        snprintf(argv[argc++], 1024, "driver=nvram.esp32c3.efuse,property=drive,value=efuse");
+        snprintf(argv[argc++], ARGSIZE, "driver=nvram.esp32c3.efuse,property=drive,value=efuse");
     } else {
         printf("PICSimLab qemu: simulator %i not supported!!!\n", SimType);
         exit(-1);
@@ -881,10 +886,10 @@ void bsim_qemu::EvThreadRun(void) {
 
     if ((icount >= 0) && (icount < 11)) {
         strcpy(argv[argc++], "-icount");
-        snprintf(argv[argc++], 1024, "shift=%i,align=off,sleep=on", icount);
+        snprintf(argv[argc++], ARGSIZE, "shift=%i,align=off,sleep=on", icount);
     } else if (icount == 11) {
         strcpy(argv[argc++], "-icount");
-        snprintf(argv[argc++], 1024, "shift=auto,align=off,sleep=off");
+        snprintf(argv[argc++], ARGSIZE, "shift=auto,align=off,sleep=off");
     }
 
     if (ConfigWaitGdb) {
@@ -896,7 +901,7 @@ void bsim_qemu::EvThreadRun(void) {
 
     if (PICSimLab.GetDebugStatus()) {
         strcpy(argv[argc++], "-gdb");
-        snprintf(argv[argc++], 1024, "tcp::%i", PICSimLab.GetDebugPort());
+        snprintf(argv[argc++], ARGSIZE, "tcp::%i", PICSimLab.GetDebugPort());
     }
 
     BoardOptions(&argc, argv);
@@ -1181,7 +1186,7 @@ int bsim_qemu::DebugInit(int dtyppe)  // argument not used in picm only mplabx
 }
 
 void bsim_qemu::pins_reset(void) {
-    for (int p = 0; p < MGetPinCount(); p++) {
+    for (unsigned int p = 0; p < MGetPinCount(); p++) {
         pins[p].avalue = 0;
         pins[p].lvalue = 0;
         pins[p].value = 0;
@@ -1205,7 +1210,7 @@ void bsim_qemu::pins_reset(void) {
     }
 }
 
-void bsim_qemu::MSetPin(int pin, unsigned char value) {
+void bsim_qemu::MSetPin(unsigned int pin, unsigned char value) {
     if (!pin)
         return;
 
@@ -1216,15 +1221,15 @@ void bsim_qemu::MSetPin(int pin, unsigned char value) {
     }
 }
 
-void bsim_qemu::MSetPinDOV(int pin, unsigned char ovalue) {
+void bsim_qemu::MSetPinDOV(unsigned int pin, unsigned char ovalue) {
     // set_pin_DOV (pin, ovalue);
 }
 
-void bsim_qemu::MSetPinOAV(int pin, float value) {
+void bsim_qemu::MSetPinOAV(unsigned int pin, float value) {
     pins[pin - 1].oavalue = value;
 }
 
-unsigned char bsim_qemu::MGetPin(int pin) {
+unsigned char bsim_qemu::MGetPin(unsigned int pin) {
     if ((pin) && (pin < MGetPinCount())) {
         return pins[pin - 1].value;
     }
@@ -1275,7 +1280,7 @@ const picpin* bsim_qemu::MGetPinsValues(void) {
     return pins;
 }
 
-float* bsim_qemu::MGetPinOAVPtr(int pin) {
+float* bsim_qemu::MGetPinOAVPtr(unsigned int pin) {
     return &pins[pin - 1].oavalue;
 }
 
