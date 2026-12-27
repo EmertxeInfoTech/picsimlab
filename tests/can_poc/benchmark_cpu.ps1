@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Configuration,
 
-    [ValidateRange(1, 16)]
+    [ValidateRange(1, 32)]
     [int]$ExpectedInstances = 1,
 
     [ValidateRange(1, 100)]

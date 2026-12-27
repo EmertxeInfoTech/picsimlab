@@ -57,12 +57,14 @@ The `workspaces/` directory contains:
 | Workspace | Board and MCU | CAN timer clock | Initial mode |
 |---|---|---:|---|
 | uno_continuous.pzw | Arduino Uno, ATmega328P | 16 MHz | Continuous |
+| uno_500k_continuous.pzw | Arduino Uno, ATmega328P | 16 MHz | Continuous |
 | uno_selftest.pzw | Arduino Uno, ATmega328P | 16 MHz | Self-test |
 | pic18_continuous.pzw | PICGenios, PIC18F4520 | 5 MHz | Continuous |
 | pic16f877a_continuous.pzw | PICGenios, PIC16F877A | 1 MHz | Continuous |
 | esp32_continuous.pzw | ESP32-DevKitC, ESP32 | 4 MHz | Continuous |
 
-All workspaces use 125 kbit/s as the initial bitrate.
+All workspaces use 125 kbit/s as the initial bitrate,
+except uno_500k_continuous.pzw, which uses 500 kbit/s.
 
 Use File -> Load Workspace in PICSimLab to open a workspace.
 
@@ -281,6 +283,89 @@ separately.
 
 Callback profiling measures elapsed callback execution time,
 not isolated thread CPU time.
+
+### Automated multi-instance benchmarking
+
+The launcher starts independent PICSimLab instances using
+uno_500k_continuous.pzw and verifies continuous CAN operation
+through the corresponding console logs.
+
+Before launching a fresh test:
+
+- Close existing PICSimLab instances.
+- Archive previous picsimlab_log*.txt files from the PICSimLab
+  application data directory.
+- Ensure the Windows executable has been built.
+- Use a consistent host power plan and processor affinity.
+
+From the repository root in Windows PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass `
+    -File ".\tests\can_poc\launch_can_instances.ps1" `
+    -Target 3
+```
+
+The launcher uses the repository's picsimlab_win64 executable
+by default. A different executable can be supplied through
+the ExecutablePath parameter.
+
+Measure the log-derived simulation speed:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass `
+    -File ".\tests\can_poc\measure_can_speed.ps1" `
+    -Target 3 `
+    -DurationSeconds 75 `
+    -Bitrate 500000
+```
+
+Measure process CPU consumption:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass `
+    -File ".\tests\can_poc\benchmark_cpu.ps1" `
+    -Configuration "Uno-3Instances-CAN500" `
+    -ExpectedInstances 3 `
+    -Runs 2 `
+    -DurationSeconds 30 `
+    -WarmupSeconds 20
+```
+
+The speed measurement script checks frame counter progression,
+acknowledgements and reported CAN errors.
+
+Simulation speed is estimated from frame counter progression,
+assuming one frame per simulated millisecond in Continuous mode.
+This is an approximate log-based measurement.
+
+The method showed approximately 0.91x even in a three-instance
+configuration for which the GUI displayed 1.00x.
+Therefore, the absolute values should be interpreted with this
+known measurement offset.
+
+### Sample benchmark results
+
+The results/ directory contains a representative dataset
+from the 18-instance Arduino Uno test at 500 kbit/s:
+
+- Raw process CPU measurements.
+- Per-instance CPU summary statistics.
+- Log-derived simulation speed measurements.
+
+The CPU measurements used two 30-second runs after a
+20-second warm-up.
+
+The CPU and speed measurements were collected in separate
+measurement windows during the same 18-instance session.
+
+The maximum tested configuration was 18 instances.
+Further scaling was stopped due to host thermal concerns.
+The maximum sustainable instance count was not established.
+
+The direct in-engine CAN callback profiling is the primary
+performance evidence. Whole-process CPU measurements are
+supporting evidence and include the simulator workload.
 
 ## 9. Limitations
 
