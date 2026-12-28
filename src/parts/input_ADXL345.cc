@@ -190,11 +190,15 @@ unsigned short cpart_ADXL345::GetOutputId(char* name) {
     return INVALID_ID;
 }
 
+std::string cpart_ADXL345::GetPreferencesStr(void) {
+    return "input_pin:CS, output_pin:INT1, output_pin:INT2, output_pin:SDO, input_pin:SDA, input_pin:SCL";
+}
+
 std::string cpart_ADXL345::WritePreferences(void) {
     char prefs[256];
 
-    snprintf(prefs, sizeof(prefs), "%hhu,%hhu,%hhu,%hhu,%hhu,%hhu", adxl_pins[0], adxl_pins[1], adxl_pins[2], adxl_pins[3],
-            adxl_pins[4], adxl_pins[5]);
+    snprintf(prefs, sizeof(prefs), "%hhu,%hhu,%hhu,%hhu,%hhu,%hhu", adxl_pins[0], adxl_pins[1], adxl_pins[2],
+             adxl_pins[3], adxl_pins[4], adxl_pins[5]);
 
     return prefs;
 }
@@ -292,7 +296,7 @@ void cpart_ADXL345::PostProcess(void) {
         }
 
         adxl.update = 0;
-        for (int i = 0; i < outputc; i++) {
+        for (unsigned int i = 0; i < outputc; i++) {
             output[i].update = 1;
         }
     }

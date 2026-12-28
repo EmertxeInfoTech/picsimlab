@@ -184,7 +184,7 @@ void cboard_Franzininho_DIY::EvKeyRelease(unsigned int key, unsigned int mask) {
 
 void cboard_Franzininho_DIY::EvMouseButtonPress(unsigned int button, unsigned int x, unsigned int y,
                                                 unsigned int state) {
-    int i;
+    unsigned int i;
 
     // search for the input area which owner the event
     for (i = 0; i < inputc; i++) {
@@ -226,7 +226,7 @@ void cboard_Franzininho_DIY::EvMouseButtonPress(unsigned int button, unsigned in
 
 void cboard_Franzininho_DIY::EvMouseButtonRelease(unsigned int button, unsigned int x, unsigned int y,
                                                   unsigned int state) {
-    int i;
+    unsigned int i;
 
     // search for the input area which owner the event
     for (i = 0; i < inputc; i++) {
@@ -253,7 +253,7 @@ void cboard_Franzininho_DIY::EvMouseButtonRelease(unsigned int button, unsigned 
 // This is the critical code for simulator running speed
 
 void cboard_Franzininho_DIY::Draw(void) {
-    int i;
+    unsigned int i;
     int update = 0;  // verifiy if updated is needed
 
     // board  draw
@@ -379,13 +379,11 @@ void cboard_Franzininho_DIY::Run_CPU(void) {
             // verify if a breakpoint is reached if not run one instruction
             if (avr_debug_type || (!mplabxd_testbp())) {
                 if (twostep) {
-                    twostep = 0;  // NOP
+                    twostep--;  // NOP
                 } else {
                     cycle_start = avr->cycle;
                     avr_run(avr);
-                    if ((avr->cycle - cycle_start) > 1) {
-                        twostep = 1;
-                    }
+                    twostep = (int)(avr->cycle - cycle_start) - 1;
                     // TinyDebug support
                     if (avr->data[TDDR]) {
                         printf("%c", avr->data[TDDR]);
