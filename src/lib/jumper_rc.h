@@ -49,7 +49,7 @@ void jumper_uart_sent(int id, uint8_t value);
 // The chip is about to restart: forget text the old run sent or was waiting for.
 void jumper_uart_reset(void);
 
-// True while a wave is being measured or bytes are on their way to the program.
+// True once a wave is being measured.
 extern std::atomic<bool> jumper_active;
 
 // Call for every step of emulated time while jumper_active is true.

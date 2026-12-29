@@ -50,7 +50,7 @@ struct uart_link_t {
     std::deque<uint8_t> sent;  // by the program
     unsigned int lost = 0;
     std::deque<uint8_t> waiting;  // for the program
-    uint64_t next_ns = 0;         // until the next waiting byte arrives
+    bool busy = false;            // a byte is on its way
 };
 
 // The emulator runs on its own thread, so everything below is shared with it.
@@ -59,12 +59,18 @@ static uart_link_t uarts[UARTS];
 static std::map<int, jumper_wave_t> waves;  // by pin number
 std::atomic<bool> jumper_active(false);
 
-static void update_active(void) {
-    bool active = !waves.empty();
-    for (const uart_link_t& uart : uarts) {
-        active |= !uart.waiting.empty();
+static void deliver(void* opaque);
+
+// Starts the next byte. The caller holds the emulator's lock.
+static void schedule(int id) {
+    static QEMUTimer* timers[UARTS];
+    if (!timers[id]) {
+        timers[id] = (QEMUTimer*)calloc(1, sizeof(QEMUTimer));
+        timer_init_full(timers[id], NULL, QEMU_CLOCK_VIRTUAL, 1, 0, deliver, &uarts[id]);
     }
-    jumper_active = active;
+    const uint32_t baud = *qemu_picsimlab_get_internals(QEMU_INTERNAL_UART0_BAUD + id);
+    const int64_t byte_ns = 10000000000LL / (baud ? baud : 115200);  // start bit, 8 data bits, stop bit
+    timer_mod_ns(timers[id], qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + byte_ns);
 }
 
 void jumper_uart_sent(int id, uint8_t value) {
@@ -82,42 +88,37 @@ void jumper_uart_sent(int id, uint8_t value) {
 void jumper_uart_reset(void) {
     std::lock_guard<std::mutex> lock(mutex);
     for (uart_link_t& uart : uarts) {
-        uart = uart_link_t();
+        uart.sent.clear();
+        uart.lost = 0;
+        uart.waiting.clear();
     }
-    update_active();
 }
 
 void jumper_step(const picpin* pins, uint64_t inc_ns) {
-    int arrived[UARTS];
+    std::lock_guard<std::mutex> lock(mutex);
+    for (auto& wave : waves) {
+        jumper_wave_step(&wave.second, pins[wave.first - 1].value, inc_ns);
+    }
+}
+
+// Runs in the emulator when the next byte has had time to arrive. jumper_step can't do this: it
+// is called in bursts, so a whole message would arrive before the program could read any of it.
+static void deliver(void* opaque) {
+    const int id = (uart_link_t*)opaque - uarts;
+    uint8_t byte;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        for (auto& wave : waves) {
-            jumper_wave_step(&wave.second, pins[wave.first - 1].value, inc_ns);
+        uart_link_t& uart = uarts[id];
+        if (uart.waiting.empty()) {
+            uart.busy = false;
+            return;
         }
-        for (int id = 0; id < UARTS; id++) {
-            uart_link_t& uart = uarts[id];
-            arrived[id] = -1;
-            if (uart.waiting.empty()) {
-                continue;
-            }
-            if (uart.next_ns > inc_ns) {
-                uart.next_ns -= inc_ns;
-                continue;
-            }
-            arrived[id] = uart.waiting.front();
-            uart.waiting.pop_front();
-            uint32_t baud = *qemu_picsimlab_get_internals(QEMU_INTERNAL_UART0_BAUD + id);
-            uart.next_ns = baud ? 10000000000ULL / baud : 0;  // start bit, 8 data bits, stop bit
-            update_active();
-        }
+        byte = uart.waiting.front();
+        uart.waiting.pop_front();
     }
     // Not while holding the lock: the program may answer at once.
-    for (int id = 0; id < UARTS; id++) {
-        if (arrived[id] >= 0) {
-            uint8_t byte = arrived[id];
-            qemu_picsimlab_uart_receive(id, &byte, 1);
-        }
-    }
+    qemu_picsimlab_uart_receive(id, &byte, 1);
+    schedule(id);
 }
 
 static std::string format(const char* text, unsigned long long a, unsigned long long b = 0, unsigned long long c = 0,
@@ -181,7 +182,7 @@ static bool wave_reply(board* Board, const char* args, std::string& reply) {
     std::lock_guard<std::mutex> lock(mutex);
     const jumper_wave_t& wave = waves[pin];
     reply = format("wave %llu edges=%llu period=%llu high=%llu", pin, wave.edges, wave.period, wave.high);
-    update_active();
+    jumper_active = true;
     return true;
 }
 
@@ -219,15 +220,25 @@ static bool uart_write_reply(const char* args, std::string& reply) {
         const char pair[3] = {hex[0], hex[1], 0};
         bytes.push_back(strtoul(pair, NULL, 16));
     }
-    std::lock_guard<std::mutex> lock(mutex);
-    uart_link_t& uart = uarts[number - 1];
-    if (uart.waiting.size() + bytes.size() > UART_BUFFER) {
-        return false;
+    bool fits;
+    bool start_sending = false;
+    qemu_mutex_lock_iothread();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        uart_link_t& uart = uarts[number - 1];
+        fits = uart.waiting.size() + bytes.size() <= UART_BUFFER;
+        if (fits) {
+            uart.waiting.insert(uart.waiting.end(), bytes.begin(), bytes.end());
+            reply = format("queued=%llu", uart.waiting.size());
+            start_sending = !uart.busy;
+            uart.busy = true;
+        }
     }
-    uart.waiting.insert(uart.waiting.end(), bytes.begin(), bytes.end());
-    reply = format("queued=%llu", uart.waiting.size());
-    update_active();
-    return true;
+    if (start_sending) {
+        schedule(number - 1);
+    }
+    qemu_mutex_unlock_iothread();
+    return fits;
 }
 
 bool jumper_command(const char* command, std::string& reply) {
