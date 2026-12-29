@@ -186,6 +186,22 @@ void CPICSimLab::StartRControl(void) {
         }
     }
 
+#ifdef _WIN_
+    // Windows sleeps in steps of about 15 ms unless asked for finer ones.
+    timeBeginPeriod(1);
+#endif
+
+    // Jumper chooses the port, and must never be given a different one.
+    const char* jumper_port = getenv("JUMPER_PORT");
+    if (jumper_port) {
+        remotec_port = atoi(jumper_port);
+        if (rcontrol_init(remotec_port)) {
+            printf("PICSimLab: port %s is not available\n", jumper_port);
+            exit(1);
+        }
+        return;
+    }
+
 #ifndef __EMSCRIPTEN__
 
     while (rcontrol_init(remotec_port + Instance)) {
