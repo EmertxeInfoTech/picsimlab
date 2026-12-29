@@ -26,6 +26,7 @@
 #ifndef BOARD_Blue_Pill_H
 #define BOARD_Blue_Pill_H
 
+#include "../lib/jumper_pwm.h"
 #include "../sim_backend/bsim_qemu.h"
 
 #define BOARD_Blue_Pill_Name "Blue Pill"
@@ -34,6 +35,14 @@
 class cboard_Blue_Pill : public bsim_qemu {
 private:
     int wconfigId;
+
+    static const int PWM_TIMERS = 4;
+    jumper_timer_regs_t pwm_timers[PWM_TIMERS] = {};
+    jumper_pwm_t pwm[PWM_TIMERS * 4] = {};  // by timer, then channel
+    void PwmReadTimer(int timer);
+    void PwmSetPin(int channel, unsigned char pin);
+    void PwmSetEnable(int channel, bool enable);
+    void PwmStep(void);
 
     void RegisterRemoteControl(void) override;
 

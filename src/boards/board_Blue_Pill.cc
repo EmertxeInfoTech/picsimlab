@@ -493,6 +493,37 @@ void cboard_Blue_Pill::Draw(void) {
     PICSimLab.CanvasCmd({.cmd = CC_END});
 }
 
+void cboard_Blue_Pill::PwmReadTimer(int timer) {
+    const uint32_t* regs = qemu_picsimlab_get_internals(QEMU_INTERNAL_TIM1_REGS + timer);
+    if (regs) {
+        memcpy(&pwm_timers[timer], regs, sizeof(pwm_timers[timer]));
+    }
+}
+
+void cboard_Blue_Pill::PwmSetPin(int channel, unsigned char pin) {
+    pwm_out.channels[channel].pin = pin;
+}
+
+void cboard_Blue_Pill::PwmSetEnable(int channel, bool enable) {
+    if (enable && !pwm_out.channels[channel].enabled) {
+        pwm[channel] = jumper_pwm_t();
+    }
+    pwm_out.channels[channel].enabled = enable;
+}
+
+void cboard_Blue_Pill::PwmStep(void) {
+    for (int c = 0; c < PWM_TIMERS * 4; c++) {
+        channel_pwm_t& channel = pwm_out.channels[c];
+        if (channel.enabled && channel.pin) {
+            const unsigned char out = jumper_pwm_step(&pwm[c], &pwm_timers[c >> 2], c & 3, inc_ns);
+            if (out != channel.out) {
+                channel.out = out;
+                ioupdated = 1;
+            }
+        }
+    }
+}
+
 void cboard_Blue_Pill::Run_CPU_ns(uint64_t time) {
     static unsigned char pi = 0;
     static unsigned int alm[64];
@@ -508,6 +539,11 @@ void cboard_Blue_Pill::Run_CPU_ns(uint64_t time) {
             // Spare parts window pre process
             if (use_spare)
                 SpareParts.PreProcess();
+
+            // The clock can change without a timer event.
+            for (int t = 0; t < PWM_TIMERS; t++) {
+                PwmReadTimer(t);
+            }
 
             // j = JUMPSTEPS; //step counter
             pi = 0;
@@ -526,6 +562,7 @@ void cboard_Blue_Pill::Run_CPU_ns(uint64_t time) {
              */
             // verify if a breakpoint is reached if not run
             // one instruction
+            PwmStep();
             MStep();
             InstCounterInc();
             // Oscilloscope window process
@@ -930,14 +967,14 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim2 ch1
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM2);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (1 << 2) + 0, iopin(A, 0));
+                            PwmSetPin((1 << 2) + 0, iopin(A, 0));
                         }
                         break;
                     case 1:
                         // tim2 ch2
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM2);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (1 << 2) + 1, iopin(A, 1));
+                            PwmSetPin((1 << 2) + 1, iopin(A, 1));
                         }
                         break;
                     case 2:
@@ -951,7 +988,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim2 ch3
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM2);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (1 << 2) + 2, iopin(A, 2));
+                            PwmSetPin((1 << 2) + 2, iopin(A, 2));
                         }
                         break;
                     case 3:
@@ -965,7 +1002,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim2 ch4
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM2);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (1 << 2) + 3, iopin(A, 3));
+                            PwmSetPin((1 << 2) + 3, iopin(A, 3));
                         }
                         break;
                     case 4:
@@ -992,7 +1029,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim3 ch1
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM3);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (2 << 2) + 0, iopin(A, 6));
+                            PwmSetPin((2 << 2) + 0, iopin(A, 6));
                         }
                         break;
                     case 7:
@@ -1007,19 +1044,19 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim1_ch1n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM1);
                         if (*afio == 1) {
-                            bitbang_pwm_set_pin(&pwm_out, (0 << 2) + 0, iopin(A, 7));
+                            PwmSetPin((0 << 2) + 0, iopin(A, 7));
                         }
                         // tim3 ch2
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM3);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (2 << 2) + 1, iopin(A, 7));
+                            PwmSetPin((2 << 2) + 1, iopin(A, 7));
                         }
                         break;
                     case 8:
                         // tim1 ch1
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM1);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (0 << 2) + 0, iopin(A, 8));
+                            PwmSetPin((0 << 2) + 0, iopin(A, 8));
                         }
                         break;
                     case 9:
@@ -1033,7 +1070,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim1 ch2
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM1);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (0 << 2) + 1, iopin(A, 9));
+                            PwmSetPin((0 << 2) + 1, iopin(A, 9));
                         }
                         break;
                     case 10:
@@ -1047,14 +1084,14 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim1 ch3
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM1);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (0 << 2) + 2, iopin(A, 10));
+                            PwmSetPin((0 << 2) + 2, iopin(A, 10));
                         }
                         break;
                     case 11:
                         // tim1 ch4
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM1);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (0 << 2) + 3, iopin(A, 11));
+                            PwmSetPin((0 << 2) + 3, iopin(A, 11));
                         }
                         break;
                     case 12:
@@ -1073,24 +1110,24 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim1_ch2n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM1);
                         if (*afio == 1) {
-                            bitbang_pwm_set_pin(&pwm_out, (0 << 2) + 1, iopin(B, 0));
+                            PwmSetPin((0 << 2) + 1, iopin(B, 0));
                         }
                         // tim3_ch3
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM3);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (2 << 2) + 2, iopin(B, 0));
+                            PwmSetPin((2 << 2) + 2, iopin(B, 0));
                         }
                         break;
                     case 1:
                         // tim1_ch3n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM1);
                         if (*afio == 1) {
-                            bitbang_pwm_set_pin(&pwm_out, (0 << 2) + 2, iopin(B, 1));
+                            PwmSetPin((0 << 2) + 2, iopin(B, 1));
                         }
                         // tim3_ch4
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM3);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (2 << 2) + 3, iopin(B, 1));
+                            PwmSetPin((2 << 2) + 3, iopin(B, 1));
                         }
                         break;
                     case 2:
@@ -1099,14 +1136,14 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim2_ch2n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM2);
                         if (*afio == 1) {
-                            bitbang_pwm_set_pin(&pwm_out, (1 << 2) + 1, iopin(B, 3));
+                            PwmSetPin((1 << 2) + 1, iopin(B, 3));
                         }
                         break;
                     case 4:
                         // tim3_ch1n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM3);
                         if (*afio == 2) {
-                            bitbang_pwm_set_pin(&pwm_out, (2 << 2) + 0, iopin(B, 4));
+                            PwmSetPin((2 << 2) + 0, iopin(B, 4));
                         }
                         break;
                     case 5:
@@ -1121,7 +1158,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim3_ch2n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM3);
                         if (*afio == 2) {
-                            bitbang_pwm_set_pin(&pwm_out, (2 << 2) + 1, iopin(B, 5));
+                            PwmSetPin((2 << 2) + 1, iopin(B, 5));
                         }
                         break;
                     case 6:
@@ -1142,7 +1179,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim4 ch1
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM4);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (3 << 2) + 0, iopin(B, 6));
+                            PwmSetPin((3 << 2) + 0, iopin(B, 6));
                         }
                         break;
                     case 7:
@@ -1163,7 +1200,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim4 ch2
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM4);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (3 << 2) + 1, iopin(B, 7));
+                            PwmSetPin((3 << 2) + 1, iopin(B, 7));
                         }
                         break;
                     case 8:
@@ -1177,7 +1214,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim4 ch3
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM4);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (3 << 2) + 2, iopin(B, 8));
+                            PwmSetPin((3 << 2) + 2, iopin(B, 8));
                         }
                         break;
                     case 9:
@@ -1191,14 +1228,14 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim4 ch4
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM4);
                         if (*afio == 0) {
-                            bitbang_pwm_set_pin(&pwm_out, (3 << 2) + 3, iopin(B, 9));
+                            PwmSetPin((3 << 2) + 3, iopin(B, 9));
                         }
                         break;
                     case 10:
                         // tim2_ch3n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM2);
                         if (*afio == 1) {
-                            bitbang_pwm_set_pin(&pwm_out, (1 << 2) + 2, iopin(B, 10));
+                            PwmSetPin((1 << 2) + 2, iopin(B, 10));
                         }
                         /*
                         // uart3
@@ -1223,7 +1260,7 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                         // tim2_ch4n (alt)
                         afio = qemu_picsimlab_get_internals(0x1000 | STM32_TIM2);
                         if (*afio == 1) {
-                            bitbang_pwm_set_pin(&pwm_out, (1 << 2) + 3, iopin(B, 10));
+                            PwmSetPin((1 << 2) + 3, iopin(B, 10));
                         }
                         /*
                         // uart3
@@ -1281,28 +1318,17 @@ void cboard_Blue_Pill::PinsExtraConfig(int cfg) {
                 break;
                 */
         }
-    } else if ((cfg & 0xF00000) == 0xC00000) {  // timer ccmr1 function
-        int duty = (cfg & 0xFFFF0) >> 4;
-        int chn = (cfg & 0x000C) >> 2;
-        int ptimer = cfg & 0x0003;
-        // printf("TIM %i chn %i dut set to %i\n", ptimer + 1, chn + 1, duty);
-        bitbang_pwm_set_duty(&pwm_out, (ptimer << 2) + chn, duty);
-    } else if ((cfg & 0xF00000) == 0xD00000) {  // ptimer frequency
-        int pfreq = (cfg & 0xFFFFC) >> 2;
-        int ptimer = cfg & 0x0003;
-        // printf("TIM %i pfreq set to %i\n", ptimer + 1, pfreq);
-        bitbang_pwm_set_freq(&pwm_out, (ptimer << 2) + 0, pfreq);
-        bitbang_pwm_set_freq(&pwm_out, (ptimer << 2) + 1, pfreq);
-        bitbang_pwm_set_freq(&pwm_out, (ptimer << 2) + 2, pfreq);
-        bitbang_pwm_set_freq(&pwm_out, (ptimer << 2) + 3, pfreq);
+    } else if ((cfg & 0xF00000) == 0xC00000 || (cfg & 0xF00000) == 0xD00000) {  // timer duty or frequency
+        // These carry the duty in whole percent and the frequency in whole hertz, too coarse for a servo,
+        // so read the exact settings instead.
+        PwmReadTimer(cfg & 0x0003);
     } else if ((cfg & 0xF00000) == 0xE00000) {  // ptimer enable output
         int ccer = (cfg & 0xFFFFC) >> 2;
         int ptimer = cfg & 0x0003;
-        // printf("TIM %i ccer 0x%04X\n", ptimer + 1, ccer);
-        bitbang_pwm_set_enable(&pwm_out, (ptimer << 2) + 0, (ccer & 0x0005) > 0);
-        bitbang_pwm_set_enable(&pwm_out, (ptimer << 2) + 1, (ccer & 0x0050) > 0);
-        bitbang_pwm_set_enable(&pwm_out, (ptimer << 2) + 2, (ccer & 0x0500) > 0);
-        bitbang_pwm_set_enable(&pwm_out, (ptimer << 2) + 3, (ccer & 0x5000) > 0);
+        PwmReadTimer(ptimer);
+        for (int chn = 0; chn < 4; chn++) {
+            PwmSetEnable((ptimer << 2) + chn, ccer & (0x0005 << (chn * 4)));
+        }
     }
 }
 
