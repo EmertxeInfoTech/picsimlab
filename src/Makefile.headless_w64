@@ -1,0 +1,29 @@
+# Windows build of the engine with no windows of its own, for Jumper.
+# Use bscripts/jumper/build_headless_w64.sh, which prepares DEPS and NOGUI.
+
+include Makefile.Common
+
+TOOL_PREFIX = x86_64-w64-mingw32-
+CXX = $(TOOL_PREFIX)g++-posix
+STRIP = $(TOOL_PREFIX)strip
+PKG_CONFIG = -mms-bitfields -I$(DEPS)/dev_w64/include/glib-2.0 -I$(DEPS)/dev_w64/lib/glib-2.0/include
+
+override CXXFLAGS += -D_ARCH_=\"Windows64_headless\" -D_DATE_=\"${DATE}\" -D_VERSION_=\"$(VERSION)\"
+override CXXFLAGS += -D_SHARE_=\"share/\" -D_LIB_=\"lib/\" -DEXT_BROWSER -DNO_TOOLS
+override CXXFLAGS += -D_WIN_ -D_LX_NOGUI -include $(NOGUI)/include/win_compat.h -Wall -O2 -std=c++17
+override CXXFLAGS += -I$(NOGUI)/include -I$(DEPS)/dev_w64/include
+
+LIBS = $(NOGUI)/lib/liblxrad_NOGUI.a -L$(DEPS)/dev_w64/lib -lOpenAL32 -lpicsim -lsimavr -lgpsim -lucsim -lcurl
+LIBS += -lws2_32 -limagehlp -lwinmm -mconsole -static-libgcc -static-libstdc++
+
+all: $(OBJS)
+	@echo "Linking picsimlab_headless.exe"
+	@$(CXX) $(OBJS) -o picsimlab_headless.exe $(LIBS)
+	@$(STRIP) --strip-debug picsimlab_headless.exe
+
+%.o: %.cc
+	@echo "Compiling $<"
+	@ccache $(CXX) -c $(CXXFLAGS) $< -o $@
+
+clean:
+	rm -f picsimlab_headless.exe *.o */*.o

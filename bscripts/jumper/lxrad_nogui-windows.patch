@@ -1,0 +1,221 @@
+diff --git a/include/win_compat.h b/include/win_compat.h
+new file mode 100644
+index 0000000..26859cd
+--- /dev/null
++++ b/include/win_compat.h
+@@ -0,0 +1,12 @@
++// Names this library expects from Linux system headers. Included ahead of every file in Windows builds.
++#pragma once
++#ifdef __cplusplus
++#include <pthread.h>
++#include <sys/time.h>
++#include <direct.h>
++#include <sys/stat.h>
++typedef unsigned int uint;
++inline int mkdir(const char* name, int) { return _mkdir(name); }
++#define DT_DIR 4
++#define DT_REG 8
++#endif
+diff --git a/lib/cfilelist.cc b/lib/cfilelist.cc
+index 47249ff..aae3938 100644
+--- a/lib/cfilelist.cc
++++ b/lib/cfilelist.cc
+@@ -30,7 +30,7 @@
+ CFileList::CFileList (void)
+ {
+   SetClass ("CFileList");
+-  char *temp = get_current_dir_name ();
++  char *temp = getcwd (NULL, 0);
+   Dir = temp;
+   free(temp);
+   EvFileListSelectDir = NULL;
+@@ -52,7 +52,7 @@ int
+ CFileList::Create (CControl * control)
+ {
+   int ret=CList::Create (control);
+-  char *temp = get_current_dir_name ();
++  char *temp = getcwd (NULL, 0);
+   SetVisible (false, false);
+   SetDir (temp);
+   SetVisible (true, false);
+@@ -60,6 +60,7 @@ CFileList::Create (CControl * control)
+   return ret;
+ }
+ 
++#ifndef _WIN_
+ int
+ file_filter (const struct dirent *de)
+ {
+@@ -78,10 +79,12 @@ dir_filter (const struct dirent *de)
+   else
+     return 0;
+ };
++#endif
+ 
+ void
+ CFileList::SetDir (lxString dir)
+ {
++#ifndef _WIN_
+   struct dirent **dirs = NULL;
+   struct dirent **files = NULL;
+   int n;
+@@ -129,6 +132,7 @@ CFileList::SetDir (lxString dir)
+   files = NULL;
+   
+   Draw ();
++#endif
+ };
+ 
+ void
+diff --git a/lib/lxutils.cc b/lib/lxutils.cc
+index a341a55..4e61ed8 100644
+--- a/lib/lxutils.cc
++++ b/lib/lxutils.cc
+@@ -30,11 +30,15 @@
+ #include<stdio.h>
+ #include<unistd.h>
+ #include<stdlib.h>
++#ifdef _WIN_
++#include<windows.h>
++#else
+ #include<pwd.h>
+-#include<dirent.h>
+-#include<sys/stat.h>
+ #include <minizip/zip.h>
+ #include <minizip/unzip.h>
++#endif
++#include<dirent.h>
++#include<sys/stat.h>
+ #include <fcntl.h>
+ 
+ #include<pthread.h>
+@@ -252,7 +256,12 @@ void
+ lxFileName::MakeAbsolute(void)
+ {
+  char resolved_path[PATH_MAX];
++#ifdef _WIN_
++ if (!_fullpath (resolved_path, FName, PATH_MAX))
++  return;
++#else
+  realpath (FName, resolved_path);
++#endif
+  FName = resolved_path;
+ }
+ 
+@@ -477,6 +486,20 @@ lxLaunchDefaultApplication(lxString cmd)
+ 
+ //-------------------------------------------------------------------------
+ 
++#ifdef _WIN_
++// Jumper never opens or saves PICSimLab workspaces, so the Windows build has no zip support.
++bool
++lxUnzipDir(const lxString &in_filename, const lxString &out_dirname)
++{
++  return 1;
++}
++
++bool
++lxZipDir(const lxString &in_dirname, const lxString &out_filename)
++{
++  return 1;
++}
++#else
+ bool
+ lxUnzipDir(const lxString &in_filename, const lxString &out_dirname)
+ {
+@@ -704,6 +727,7 @@ lxZipDir(const lxString &in_dirname, const lxString &out_filename)
+   return 0;
+ 
+ }
++#endif
+ 
+ bool
+ lxRemoveFile(const char * fname)
+@@ -711,6 +735,15 @@ lxRemoveFile(const char * fname)
+  return remove (fname);
+ }
+ 
++#ifdef _WIN_
++bool
++lxCopyFile(lxString srcfname, lxString dstfname)
++{
++  std::error_code ec;
++  fs::copy_file (srcfname.c_str (), dstfname.c_str (), fs::copy_options::overwrite_existing, ec);
++  return (bool) ec;
++}
++#else
+ bool
+ lxCopyFile(lxString srcfname, lxString dstfname)
+ {
+@@ -752,6 +785,7 @@ lxCopyFile(lxString srcfname, lxString dstfname)
+            
+  return 0;
+ }
++#endif
+ 
+ bool
+ lxRenameFile(lxString oldfname, lxString newfname)
+@@ -894,6 +928,15 @@ lxGetDocumentsDir(lxString appname)
+ lxString
+ lxGetHomeDir(void)
+ {
++#ifdef _WIN_
++ // The program that starts the engine chooses this folder, so it can never touch
++ // the settings of a PICSimLab the user has installed.
++ const char * folder = getenv ("JUMPER_HOME");
++ if (folder && folder[0])
++  return lxString (folder) + "/";
++ folder = getenv ("APPDATA");
++ return lxString (folder ? folder : "C:") + "/jumper-engine/";
++#else
+  const char * login = getlogin ();
+  if (login && login[0])
+   return lxString ("/home/") + login + "/";
+@@ -907,27 +950,47 @@ lxGetHomeDir(void)
+   return lxString (pw->pw_dir) + "/";
+ 
+  return "/home/";
++#endif
+ }
+ 
+ 
+ lxString
+ lxGetUserDataDir(lxString appname)
+ {
++#ifdef _WIN_
++ lxString dir = lxGetHomeDir ();
++ return dir.substr (0, dir.length () - 1);
++#else
+  return lxGetHomeDir () + "." + appname;
++#endif
+ }
+ 
+ lxString
+ lxGetTempDir(lxString appname)
+ {
++#ifdef _WIN_
++ return lxGetHomeDir ();
++#else
+  return "/tmp/";
++#endif
+ }
+ 
+ lxString
+ lxGetExecutablePath(lxString appname)
+ {
+  char buff[1024];	
++#ifdef _WIN_
++ int size = GetModuleFileNameA (NULL, buff, 1023);
++ for (int i = 0; i < size; i++)
++  {
++   if (buff[i] == '\\')
++    buff[i] = '/';
++  }
++ if(size == 0)
++#else
+  int size = readlink("/proc/self/exe",buff,1023);
+  if(size == -1)
++#endif
+  {
+    return "";
+  }
