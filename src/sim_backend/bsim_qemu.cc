@@ -96,9 +96,10 @@ static int64_t GotoNow(void) {
 
 static void picsimlab_write_pin(int pin, int value) {
     // printf("================> IO    <====================== %ji\n", now - g_board->timer.last);
+    // the pin kept its old value until now, so let the parts see that time pass first
+    g_board->Run_CPU_ns(GotoNow());
     ioupdated = 1;
     g_pins[pin - 1].value = value;
-    g_board->Run_CPU_ns(GotoNow());
     // printf("pin[%i]=%i\n", pin, value);
 }
 
