@@ -1258,6 +1258,7 @@ int bsim_qemu::MReset(int flags) {
     bitbang_uart_rst(&master_uart[2]);
     bitbang_pwm_rst(&pwm_out);
     bitbang_out_rst(&rmt_out);
+    jumper_uart_reset();
     if (!ConfigWaitGdb) {
         qmp_cont(NULL);
     }

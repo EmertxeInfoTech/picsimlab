@@ -79,6 +79,14 @@ void jumper_uart_sent(int id, uint8_t value) {
     }
 }
 
+void jumper_uart_reset(void) {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (uart_link_t& uart : uarts) {
+        uart = uart_link_t();
+    }
+    update_active();
+}
+
 void jumper_step(const picpin* pins, uint64_t inc_ns) {
     int arrived[UARTS];
     {
@@ -154,7 +162,7 @@ static std::string pins_reply(board* Board) {
 
     std::string reply = format("t=%llu", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     const picpin* pins = Board->MGetPinsValues();
-    for (int pin = 1; pin <= Board->MGetPinCount(); pin++) {
+    for (int pin = 1; pin <= (int)Board->MGetPinCount(); pin++) {
         const picpin& p = pins[pin - 1];
         const bool out = p.dir == PD_OUT;
         const int mean = (int)p.oavalue - 55;
@@ -167,7 +175,7 @@ static std::string pins_reply(board* Board) {
 static bool wave_reply(board* Board, const char* args, std::string& reply) {
     int pin;
     char extra;
-    if (sscanf(args, "%i %c", &pin, &extra) != 1 || pin < 1 || pin > Board->MGetPinCount()) {
+    if (sscanf(args, "%i %c", &pin, &extra) != 1 || pin < 1 || pin > (int)Board->MGetPinCount()) {
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex);
