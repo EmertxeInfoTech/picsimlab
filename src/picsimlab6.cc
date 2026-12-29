@@ -25,6 +25,8 @@
 
 // Project Wizard
 
+#include <algorithm>
+
 #include "picsimlab6.h"
 #include "picsimlab1.h"
 #include "picsimlab6_d.cc"
