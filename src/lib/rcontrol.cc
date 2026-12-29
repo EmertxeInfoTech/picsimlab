@@ -172,7 +172,7 @@ int rcontrol_init(const unsigned short tcpport, const int reporterror) {
 #endif
         memset(&serv, 0, sizeof(serv));
         serv.sin_family = AF_INET;
-        serv.sin_addr.s_addr = htonl(INADDR_ANY);
+        serv.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         serv.sin_port = htons(tcpport);
 
         if (bind(listenfd, (sockaddr*)&serv, sizeof(serv))) {
