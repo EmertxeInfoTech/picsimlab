@@ -887,7 +887,7 @@ void bsim_qemu::EvThreadRun(void) {
 
     if ((icount >= 0) && (icount < 11)) {
         strcpy(argv[argc++], "-icount");
-        snprintf(argv[argc++], ARGSIZE, "shift=%i,align=off,sleep=on", icount);
+        snprintf(argv[argc++], ARGSIZE, "shift=%i,align=on,sleep=on", icount);
     } else if (icount == 11) {
         strcpy(argv[argc++], "-icount");
         snprintf(argv[argc++], ARGSIZE, "shift=auto,align=off,sleep=off");
