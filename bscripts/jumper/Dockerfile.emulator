@@ -1,0 +1,5 @@
+FROM fedora:42
+RUN dnf install -y --setopt=install_weak_deps=False \
+    bison bzip2 ccache diffutils file findutils flex gcc git glib2-devel make meson ninja-build patch perl-interpreter python3 python3-pip python3-setuptools \
+    mingw64-gcc mingw64-gcc-c++ mingw64-glib2 mingw64-zlib mingw64-winpthreads-static mingw64-pkg-config \
+    && dnf clean all
