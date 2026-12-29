@@ -26,7 +26,7 @@
 #ifndef PICSIMLAB
 #define PICSIMLAB
 
-#define BASETIMER 100                 // timer period in ms
+#define BASETIMER 20                 // timer period in ms
 #define NSTEPKF (4000.0 / BASETIMER)  // Freq constant 4.0*timer_freq
 #define NSTEPKT (1e6 / NSTEPKF)       // TIMER constant 1MHz/(4.0*timer_freq)
 #define DEFAULTJS 100                 // IO refresh rate
