@@ -36,7 +36,7 @@
         printf
 
 void bitbang_uart_rst(bitbang_uart_t* bu) {
-    bu->prx = 1;
+    bu->prx = 0;  // a line that has been low since the reset (nothing wired to it) is not a start bit
     bu->insr = 0;
     bu->outsr = 1;
     bu->bcr = 0;
