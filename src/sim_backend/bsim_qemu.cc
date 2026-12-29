@@ -29,6 +29,7 @@
 
 #include <time.h>
 #include <unistd.h>
+#include "../lib/jumper_rc.h"
 #include "../lib/picsimlab.h"
 #include "../lib/serial_port.h"
 #include "bsim_qemu.h"
@@ -201,6 +202,7 @@ static uint8_t picsimlab_spi_event(const uint8_t id, const uint16_t event) {
 
 static void picsimlab_uart_tx_event(const uint8_t id, const uint8_t value) {
     dprintf("Uart[%i] %c \n", id, value);
+    jumper_uart_sent(id, value);
 
     uint32_t baud_rate = *qemu_picsimlab_get_internals(QEMU_INTERNAL_UART0_BAUD + id);
     bitbang_uart_set_speed(&g_board->master_uart[id], baud_rate);

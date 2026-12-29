@@ -76,6 +76,7 @@
 #include "../devices/lcd_hd44780.h"
 #include "../devices/ldd_max72xx.h"
 #include "../devices/vterm.h"
+#include "jumper_rc.h"
 #include "oscilloscope.h"
 #include "picsimlab.h"
 #include "rcontrol.h"
@@ -553,6 +554,16 @@ int rcontrol_loop(void) {
                 dprint("cmd[%s] [%i]\n", cmd, client_id);
 
                 switch (cmd[0]) {
+                    case 'j': {
+                        std::string reply;
+                        if (!strncmp(cmd, "jumper ", 7) && jumper_command(cmd + 7, reply)) {
+                            reply += "\r\nOk\r\n>";
+                        } else {
+                            reply = "ERROR\r\n>";
+                        }
+                        ret = sendtext(client_id, reply.c_str());
+                        break;
+                    }
                     case 'b':
                         if (!strcmp(cmd, "blist")) {
                             // Command blist

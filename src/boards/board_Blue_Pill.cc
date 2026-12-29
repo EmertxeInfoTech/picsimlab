@@ -24,6 +24,7 @@
    ######################################################################## */
 
 // include files
+#include "../lib/jumper_rc.h"
 #include "board_Blue_Pill.h"
 #include "../lib/oscilloscope.h"
 #include "../lib/picsimlab.h"
@@ -533,6 +534,8 @@ void cboard_Blue_Pill::Run_CPU_ns(uint64_t time) {
             // Spare parts window process
             if (use_spare)
                 SpareParts.Process();
+            if (jumper_active)
+                jumper_step(pins, inc_ns);
 
             //  increment mean value counter if pin is high
             alm[pi] += pins[pi].value;
