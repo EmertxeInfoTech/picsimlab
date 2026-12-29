@@ -1248,13 +1248,7 @@ int bsim_qemu::MReset(int flags) {
     if (flags >= 0) {
         qemu_mutex_lock_iothread();
     }
-    if (!ConfigWaitGdb) {
-        qmp_cont(NULL);
-    }
-    qmp_system_reset(NULL);
-    if (flags >= 0) {
-        qemu_mutex_unlock_iothread();
-    }
+    // before the chip restarts, or a quick program could have its pin setup wiped
     bitbang_i2c_rst(&master_i2c[0]);
     bitbang_i2c_rst(&master_i2c[1]);
     bitbang_spi_rst(&master_spi[0]);
@@ -1264,6 +1258,13 @@ int bsim_qemu::MReset(int flags) {
     bitbang_uart_rst(&master_uart[2]);
     bitbang_pwm_rst(&pwm_out);
     bitbang_out_rst(&rmt_out);
+    if (!ConfigWaitGdb) {
+        qmp_cont(NULL);
+    }
+    qmp_system_reset(NULL);
+    if (flags >= 0) {
+        qemu_mutex_unlock_iothread();
+    }
     return 0;
 }
 
