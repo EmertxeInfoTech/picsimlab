@@ -511,7 +511,7 @@ int rcontrol_loop(void) {
 
         // open connection
         if (client->sockfd < 0) {
-            ret_all |= rcontrol_start(client_id);
+            rcontrol_start(client_id);  // an unused slot is normal, and must not slow the others down
             continue;
         }
 
