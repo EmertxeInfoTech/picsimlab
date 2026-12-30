@@ -331,6 +331,12 @@ static bool trace_reply(board* Board, const char* args, std::string& reply) {
         reply = format("trace t=%llu ", now) + jumper_trace_read(&trace, 1000);
         return true;
     }
+    if (!strcmp(args, "off")) {
+        std::lock_guard<std::mutex> lock(mutex);
+        tracing = false;
+        jumper_trace_start(&trace, {});
+        return true;
+    }
     std::vector<int> pins;
     const char* rest = read_pins(args, 1, Board->MGetPinCount(), pins);
     if (!rest || *rest || pins.size() > JUMPER_TRACE_PINS) {
