@@ -293,6 +293,11 @@ void lcd_cmd(lcd_t* lcd, char cmd) {
                 lcd->addr_counter++;
             else
                 lcd->addr_counter--;
+
+            // from one end to the other, and never out of the memory
+            const unsigned char size = lcd->addr_mode == LCD_ADDR_DDRAM ? DDRMAX : 64;
+            if (lcd->addr_counter >= size)
+                lcd->addr_counter = (lcd->flags & L_LR) ? 0 : size - 1;
         }
 
         lcd->update = 1;

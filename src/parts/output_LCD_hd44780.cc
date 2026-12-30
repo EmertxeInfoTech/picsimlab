@@ -315,7 +315,7 @@ void cpart_LCD_hd44780::ReadPropertiesWindow(void) {
 void cpart_LCD_hd44780::Process(void) {
     const picpin* ppins = SpareParts.GetPinsValues();
 
-    if (input_pins[1] > 0)  // EN
+    if ((input_pins[1] > 0) && (input_pins[0] > 0))  // EN and RS
     {
         if (input_pins[10] > 0)  // R/W
         {
