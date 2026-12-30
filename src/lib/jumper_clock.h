@@ -32,7 +32,8 @@
 
 // Returns how many nanoseconds to run the parts, a whole number of steps, and moves *last on by the same
 // amount. What doesn't fill a step waits for the next call, so rounding never adds up.
-// With one_step_at_least, a step is borrowed from the future if none is due. *last can then be ahead of now.
+// With one_step_at_least, a step is borrowed from the future if none is due. *last can then be up to 20 steps
+// ahead of now; past that, nothing is borrowed.
 // After a pause longer than max, the parts skip the rest.
 int64_t jumper_time_to_run(int64_t* last, int64_t now, int64_t step, int64_t max, bool one_step_at_least);
 

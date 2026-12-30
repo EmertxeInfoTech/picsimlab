@@ -24,6 +24,9 @@
 
 #include "jumper_clock.h"
 
+// Enough for a keypad scan in one burst. A program that never pauses can't push the parts further ahead.
+static const int64_t MAX_STEPS_AHEAD = 20;
+
 int64_t jumper_time_to_run(int64_t* last, int64_t now, int64_t step, int64_t max, bool one_step_at_least) {
     int64_t delta = now - *last;
     if (delta > max) {
@@ -31,7 +34,7 @@ int64_t jumper_time_to_run(int64_t* last, int64_t now, int64_t step, int64_t max
         return max / step * step;
     }
     delta = delta > 0 ? delta / step * step : 0;
-    if (!delta && one_step_at_least) {
+    if (!delta && one_step_at_least && *last + step <= now + MAX_STEPS_AHEAD * step) {
         delta = step;
     }
     *last += delta;

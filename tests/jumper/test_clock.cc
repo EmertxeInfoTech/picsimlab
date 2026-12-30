@@ -57,6 +57,20 @@ int main() {
         check("and time catches up", jumper_time_to_run(&last, 5000, 1000, 22000000, false), 3000);
         check("nothing is borrowed when a step is due", jumper_time_to_run(&last, 6000, 1000, 22000000, true), 1000);
     }
+    {  // a program that sets a pin and reads one every 0.7 us, for 100 ms
+        int64_t last = 0, run = 0;
+        for (int64_t now = 0; now <= 100000000; now += 700) {
+            run += jumper_time_to_run(&last, now, 1000, 22000000, true);
+        }
+        check("parts stay within 20 steps of the chip", run <= 100000000 + 20000, 1);
+    }
+    {  // a fast keypad scan: every row must reach the parts before its column is read
+        int64_t last = 0, run = 0;
+        for (int64_t now = 100; now <= 800; now += 100) {
+            run += jumper_time_to_run(&last, now, 1000, 22000000, true);
+        }
+        check("eight rows in a burst", run, 8000);
+    }
     {  // a long pause
         int64_t last = 0;
         check("a long pause is cut short", jumper_time_to_run(&last, 900000000, 1000, 22000000, false), 22000000);
