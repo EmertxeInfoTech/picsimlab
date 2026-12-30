@@ -184,7 +184,7 @@ void jumper_inputs(void) {
         }
         named = true;
     }
-    // CRL, CRH and ODR of each port. Not with read_register: a port can't be read while the program reads it.
+    // CRL, CRH, ODR and the input levels of each port. Not with read_register: a port can't be read while the program reads it.
     const uint32_t* registers[3];
     for (int i = 0; i < 3; i++) {
         registers[i] = qemu_picsimlab_get_internals(0x30 + i);
@@ -202,7 +202,7 @@ void jumper_inputs(void) {
             continue;  // an output
         }
         const int level = jumper_input_level(drives[i] ? drives[i].load() : 'z', pull, now);
-        if (all) {
+        if (all || (int)((port[3] >> bits[i]) & 1) != level) {
             qemu_picsimlab_set_pin(i + 1, level);
         }
         if (all || pins[i].value != level) {

@@ -250,9 +250,12 @@ static callbacks_t callbacks = {picsimlab_write_pin, picsimlab_dir_pins,      pi
                                 picsimlab_spi_event, picsimlab_uart_tx_event, NULL,
                                 picsimlab_rmt_event};
 
+static bool sim_stopped = false;  // by a command, so that a reset doesn't start it again
+
 void bsim_qemu::MSetSimulationRun(int run) {
     if (qemu_started != 1)
         return;
+    sim_stopped = !run;
     if (run) {
         qemu_mutex_lock_iothread();
         qmp_cont(NULL);
@@ -1259,7 +1262,7 @@ int bsim_qemu::MReset(int flags) {
     bitbang_pwm_rst(&pwm_out);
     bitbang_out_rst(&rmt_out);
     jumper_uart_reset();
-    if (!ConfigWaitGdb) {
+    if (!ConfigWaitGdb && !sim_stopped) {
         qmp_cont(NULL);
     }
     qmp_system_reset(NULL);
