@@ -1,3 +1,21 @@
+diff --git a/include/win_compat.h b/include/win_compat.h
+new file mode 100644
+index 0000000..26859cd
+--- /dev/null
++++ b/include/win_compat.h
+@@ -0,0 +1,12 @@
++// Names this library expects from Linux system headers. Included ahead of every file in Windows builds.
++#pragma once
++#ifdef __cplusplus
++#include <pthread.h>
++#include <sys/time.h>
++#include <direct.h>
++#include <sys/stat.h>
++typedef unsigned int uint;
++inline int mkdir(const char* name, int) { return _mkdir(name); }
++#define DT_DIR 4
++#define DT_REG 8
++#endif
 diff --git a/lib/cfilelist.cc b/lib/cfilelist.cc
 index 47249ff..aae3938 100644
 --- a/lib/cfilelist.cc
