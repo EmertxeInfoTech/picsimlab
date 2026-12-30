@@ -1,0 +1,5 @@
+<img src="CAN_PoC.svg" width="300" height="140" border="0" usemap="#map" />
+
+<map name="map">
+<area shape="rect" coords="0,0,299,139" href="O_BODY" />
+</map>
