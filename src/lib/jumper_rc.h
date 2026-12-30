@@ -26,6 +26,8 @@
 //
 //   jumper info                 jumper 1 pid=<process id>
 //   jumper pins                 t=<ns> then <pin>:<I|O>:<level>:<mean 0-200>:<pull> for each pin
+//   jumper drive <pin> <0|1|z|f>  puts a level on an input; z takes it off, f leaves a loose wire that picks up noise.
+//                               From the first of these on, inputs also follow their pull resistors.
 //   jumper wave <pin>           wave <pin> edges=<count> period=<ns> high=<ns>; the first call starts measuring
 //   jumper uart read <1-3>      uart <n> lost=<count> <hex bytes the program has sent>
 //   jumper uart write <1-3> <hex bytes for the program>
@@ -54,5 +56,9 @@ extern std::atomic<bool> jumper_active;
 
 // Call for every step of emulated time while jumper_active is true.
 void jumper_step(const picpin* pins, uint64_t inc_ns);
+
+// Puts on every input what it should read now. The emulator calls this before the program reads a port and after it
+// has set one up. The caller holds the emulator's lock.
+void jumper_inputs(void);
 
 #endif  // JUMPER_RC_H

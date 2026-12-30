@@ -314,3 +314,32 @@ index ffe9a3c..773b4ff 100644
  /* Disabling the clock will wait for related timerlists to stop
   * executing qemu_run_timers.  Thus, this functions should not
   * be used from the callback of a timer that is based on @clock.
+diff --git a/hw/gpio/stm32_gpio.c b/hw/gpio/stm32_gpio.c
+--- a/hw/gpio/stm32_gpio.c
++++ b/hw/gpio/stm32_gpio.c
+@@ -174,6 +174,12 @@
+ 
+     /* Get changed pins that are outputs - we will not touch input pins */
+     changed_out = changed & s->dir_mask;
++
++    /* On an input, this bit chooses between pull-up and pull-down, so what
++     * the pin reads may change. */
++    if (changed & 0xffff & ~s->dir_mask) {
++        qemu_set_irq(s->sync_irq[0], -1);
++    }
+ 
+     if (changed_out) {
+         for (pin = 0; pin < STM32_GPIO_PIN_COUNT; pin++) {
+@@ -243,10 +249,12 @@
+         case GPIOx_CRL_OFFSET:
+             s->GPIOx_CRy[0] = value;
+             stm32_gpio_update_dir(s, 0);
++            qemu_set_irq(s->sync_irq[0], -1);
+             break;
+         case GPIOx_CRH_OFFSET:
+             s->GPIOx_CRy[1] = value;
+             stm32_gpio_update_dir(s, 1);
++            qemu_set_irq(s->sync_irq[0], -1);
+             break;
+         case GPIOx_IDR_OFFSET:
+             STM32_RO_REG(offset);
