@@ -28,6 +28,7 @@
 #include "spareparts.h"
 
 #include <unistd.h>
+#include <thread>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -194,6 +195,15 @@ void CPICSimLab::StartRControl(void) {
     // Jumper chooses the port, and must never be given a different one.
     const char* jumper_port = getenv("JUMPER_PORT");
     if (jumper_port) {
+#ifndef _WIN_
+        // Windows ends this program with Jumper, through Node's job object. Elsewhere it must notice by itself.
+        std::thread([parent = getppid()] {
+            while (getppid() == parent) {
+                sleep(1);
+            }
+            _exit(0);
+        }).detach();
+#endif
         remotec_port = atoi(jumper_port);
         if (rcontrol_init(remotec_port)) {
             printf("PICSimLab: port %s is not available\n", jumper_port);
