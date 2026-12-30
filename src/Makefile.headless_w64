@@ -18,7 +18,8 @@ LIBS += -lws2_32 -limagehlp -lwinmm -mconsole -static-libgcc -static-libstdc++
 
 all: $(OBJS)
 	@echo "Linking picsimlab_headless.exe"
-	@$(CXX) $(OBJS) -o picsimlab_headless.exe $(LIBS)
+	@$(TOOL_PREFIX)windres headless_w64.rc -O coff -o headless_w64_res.o
+	@$(CXX) $(OBJS) headless_w64_res.o -o picsimlab_headless.exe $(LIBS)
 	@$(STRIP) --strip-debug picsimlab_headless.exe
 
 %.o: %.cc
