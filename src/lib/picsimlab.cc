@@ -27,13 +27,7 @@
 #include "oscilloscope.h"
 #include "spareparts.h"
 
-#include <stdlib.h>
 #include <unistd.h>
-#include <thread>
-
-#ifdef _WIN_
-#include <windows.h>
-#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -47,17 +41,6 @@
 extern char PROGDEVICE[100];
 #endif
 char SERIALDEVICE[100];
-
-#ifdef _WIN_
-// Jumper's window can be closed, or Jumper can crash, without a word to this program. It must not run on unseen.
-static void stop_with_parent(DWORD parent_pid) {
-    HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
-    if (parent) {
-        WaitForSingleObject(parent, INFINITE);
-    }
-    TerminateProcess(GetCurrentProcess(), 0);
-}
-#endif
 
 CPICSimLab PICSimLab;
 
@@ -211,12 +194,6 @@ void CPICSimLab::StartRControl(void) {
     // Jumper chooses the port, and must never be given a different one.
     const char* jumper_port = getenv("JUMPER_PORT");
     if (jumper_port) {
-#ifdef _WIN_
-        const char* parent_pid = getenv("JUMPER_PARENT_PID");
-        if (parent_pid) {
-            std::thread(stop_with_parent, strtoul(parent_pid, NULL, 10)).detach();
-        }
-#endif
         remotec_port = atoi(jumper_port);
         if (rcontrol_init(remotec_port)) {
             printf("PICSimLab: port %s is not available\n", jumper_port);
