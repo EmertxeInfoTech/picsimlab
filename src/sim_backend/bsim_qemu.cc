@@ -29,6 +29,7 @@
 
 #include <time.h>
 #include <unistd.h>
+#include "../lib/jumper_clock.h"
 #include "../lib/jumper_rc.h"
 #include "../lib/picsimlab.h"
 #include "../lib/serial_port.h"
@@ -76,22 +77,16 @@ uint32_t (*qemu_picsimlab_get_TIOCM)(void);
 static picpin* g_pins;
 static bsim_qemu* g_board = NULL;
 
-static int64_t GotoNow(void) {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    int64_t delta;
+// The program changed a pin that the parts haven't seen yet.
+static bool pins_changed = false;
 
-    if (now >= g_board->timer.last) {
-        delta = now - g_board->timer.last;
-        g_board->timer.last = now;
-
-        if (delta > (TTIMEOUT * 1.1)) {
-            delta = (TTIMEOUT * 1.1);
-        }
-    } else {
-        delta = g_board->GetInc_ns();
-        g_board->timer.last += delta;
+static int64_t GotoNow(bool reading_pins = false) {
+    // A program may set a pin and read another at once, as with a keypad, so the parts must run in between.
+    const int64_t delta = jumper_time_to_run(&g_board->timer.last, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                             g_board->GetInc_ns(), TTIMEOUT * 1.1, reading_pins && pins_changed);
+    if (delta) {
+        pins_changed = false;
     }
-
     return delta;
 }
 
@@ -101,6 +96,7 @@ static void picsimlab_write_pin(int pin, int value) {
     g_board->Run_CPU_ns(GotoNow());
     ioupdated = 1;
     g_pins[pin - 1].value = value;
+    pins_changed = true;
     // printf("pin[%i]=%i\n", pin, value);
 }
 
@@ -111,9 +107,10 @@ static void picsimlab_dir_pins(int pin, int dir) {
         ioupdated = 1;
         g_board->Run_CPU_ns(GotoNow());
         g_pins[pin - 1].dir = !dir;
+        pins_changed = true;
     } else if (dir == -1) {  // sync input
         ioupdated = 1;
-        g_board->Run_CPU_ns(GotoNow());
+        g_board->Run_CPU_ns(GotoNow(true));
     } else {  // especial pin cfg
         g_board->Run_CPU_ns(GotoNow());  // the old settings hold until now
         g_board->PinsExtraConfig(dir);
@@ -437,8 +434,9 @@ static void user_timeout_cb(void* opaque) {
     if (PICSimLab.GetSimulationRun()) {
         ioupdated = 0;
         board->Run_CPU_ns(GotoNow());
+    } else {
+        board->timer.last = now;
     }
-    board->timer.last = now;
 }
 
 void bsim_qemu::EvThreadRun(void) {

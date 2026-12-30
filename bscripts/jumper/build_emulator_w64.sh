@@ -28,12 +28,26 @@ if [ -s "$HERE/emulator.patch" ]; then
     patch -s -p1 -d "$WORK/qemu" < "$HERE/emulator.patch"
 fi
 
+# Libraries that QEMU's build would otherwise fetch each time.
+LIBRARIES="dtc keycodemapdb berkeley-softfloat-3 berkeley-testfloat-3"
+for library in $LIBRARIES; do
+    if [ -d "$CACHE/subprojects/$library" ]; then
+        cp -r "$CACHE/subprojects/$library" "$WORK/qemu/subprojects/"
+    fi
+done
+
 cd "$WORK/build"
 # Everything off except what the emulated chip needs.
 DISABLE=$("$WORK/qemu/configure" --help | sed -nE 's/^  ([a-z][a-z0-9_-]*) .*/--disable-\1/p' | tail -n +2)
 # shellcheck disable=SC2086
 "$WORK/qemu/configure" --cross-prefix="$CROSS" --target-list=arm-softmmu $DISABLE \
     --enable-download --enable-fdt=internal --enable-tcg --enable-system --disable-werror --disable-docs
+mkdir -p "$CACHE/subprojects"
+for library in $LIBRARIES; do
+    if [ -d "$WORK/qemu/subprojects/$library" ] && [ ! -d "$CACHE/subprojects/$library" ]; then
+        cp -r "$WORK/qemu/subprojects/$library" "$CACHE/subprojects/"
+    fi
+done
 ninja -j"$(nproc)" qemu-system-arm.exe
 
 # Link the same objects again as a library, without the program's own main().
