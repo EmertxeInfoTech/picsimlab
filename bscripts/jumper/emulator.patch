@@ -56,7 +56,7 @@ index 4e0452d..49ddb28 100644
  {
      s->RCC_CSR_LPWRRSTFb = new_value >> RCC_CSR_LPWRRSTF_BIT;
 diff --git a/hw/timer/stm32_timer.c b/hw/timer/stm32_timer.c
-index d33b3ca..8cd9c8f 100644
+index d33b3ca..70c2040 100644
 --- a/hw/timer/stm32_timer.c
 +++ b/hw/timer/stm32_timer.c
 @@ -75,6 +75,9 @@ struct Stm32Timer {
@@ -184,18 +184,20 @@ index d33b3ca..8cd9c8f 100644
  
      if (s->cr1 & 0x0060) /* CMS */
      {
-@@ -254,10 +263,6 @@ static void stm32_timer_tick(void *opaque)
+@@ -253,10 +262,8 @@ static void stm32_timer_tick(void *opaque)
+     if (s->cr1 & 0x04) /* one shot */
      {
          s->cr1 &= 0xFFFE;
-     }
+-    }
 -    else
 -    {
 -        stm32_timer_update(s);
--    }
++        /* Ready for the next start, which must last a full period. */
++        ptimer_set_count(s->timer, stm32_timer_period(s));
+     }
  }
  
- static uint64_t stm32_timer_read(void *opaque, hwaddr offset,
-@@ -381,7 +386,7 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+@@ -381,7 +388,7 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          if (value & 0x1) {
               /* UG bit - reload count */
              ptimer_transaction_begin(s->timer);
@@ -204,7 +206,7 @@ index d33b3ca..8cd9c8f 100644
              ptimer_transaction_commit(s->timer);
          }
          DPRINTF("%s egr = %x\n", stm32_periph_name(s->periph), s->egr);
-@@ -409,16 +414,17 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+@@ -409,16 +416,17 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          ptimer_transaction_begin(s->timer);
          stm32_timer_freq(s);
          ptimer_transaction_commit(s->timer);
@@ -225,7 +227,7 @@ index d33b3ca..8cd9c8f 100644
          qemu_set_irq( s->sync_irq[0], (0xD00000|  ((clk_freq & 0x3FFFF )<<2)));
          stm32_timer_sync_duty(s, 0, s->ccr1);
          stm32_timer_sync_duty(s, 1, s->ccr2);
-@@ -497,7 +503,8 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
+@@ -497,7 +505,8 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
      stm32_rcc_set_periph_clk_irq(s->stm32_rcc, s->periph, clk_irq[0]);
  
  
