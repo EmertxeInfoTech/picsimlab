@@ -347,7 +347,7 @@ bool CSpareParts::LoadPinAlias(std::string fname, unsigned char show_error_msg) 
 }
 
 bool CSpareParts::LoadConfig(std::string fname, const int disable_debug) {
-    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    std::unique_lock<std::recursive_mutex> hold(jumper_parts_lock);
     char name[256];
     char temp[4096];
     int x, y;
@@ -554,6 +554,7 @@ bool CSpareParts::LoadConfig(std::string fname, const int disable_debug) {
         partsc_aup = partsc_aup_;
     }
 
+    hold.unlock();  // the reset needs the emulator's own lock, and that one always comes first
     if (spare_on) {
         msleep(BASETIMER);
         PICSimLab.GetBoard()->Reset();
