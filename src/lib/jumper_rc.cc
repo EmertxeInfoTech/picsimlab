@@ -40,7 +40,12 @@
 
 #include "../sim_backend/bsim_qemu.h"
 #include "jumper_inputs.h"
+#include "jumper_lit.h"
+#include "jumper_net.h"
+#include "jumper_trace.h"
 #include "jumper_wave.h"
+#include "../devices/lcd_hd44780.h"
+#include "spareparts.h"
 #include "picsimlab.h"
 
 #define UARTS 3
@@ -58,10 +63,15 @@ struct uart_link_t {
 static std::mutex mutex;
 static uart_link_t uarts[UARTS];
 static std::map<int, jumper_wave_t> waves;  // by pin number
+static std::map<std::string, jumper_lit_t> lits;  // by the pins, as given
+static jumper_trace_t trace;
+static std::atomic<bool> tracing(false);
 std::atomic<bool> jumper_active(false);
 
 #define PINS 48
 static std::atomic<char> drives[PINS];         // what is put on each pin; 0 is nothing
+static std::atomic<char> nets[PINS];            // which others a pin is joined to; 0 is none
+static std::atomic<bool> joined(false);        // any at all
 static std::atomic<bool> inputs_active(false);  // once Jumper has driven a pin; until then PICSimLab's parts do
 static std::atomic<bool> inputs_unknown(true);  // after a restart the emulator may still have the old levels
 
@@ -101,10 +111,27 @@ void jumper_uart_reset(void) {
     }
 }
 
-void jumper_step(const picpin* pins, uint64_t inc_ns) {
+void jumper_step(const picpin* pins, uint64_t inc_ns, uint64_t now_ns) {
     std::lock_guard<std::mutex> lock(mutex);
+    for (auto& lit : lits) {
+        jumper_lit_step(&lit.second, pins, inc_ns);
+    }
+    // What the program doesn't set itself: inputs, and the pins of timers.
+    for (int pin : trace.pins) {
+        jumper_trace_see(&trace, pin, pins[pin - 1].value, now_ns);
+    }
     for (auto& wave : waves) {
         jumper_wave_step(&wave.second, pins[wave.first - 1].value, inc_ns);
+    }
+}
+
+void jumper_pin_set(int pin, int level, uint64_t now_ns) {
+    if (tracing) {
+        std::lock_guard<std::mutex> lock(mutex);
+        jumper_trace_see(&trace, pin, level, now_ns);
+    }
+    if (joined) {
+        jumper_inputs();  // another pin may be waiting for this one, with an interrupt
     }
 }
 
@@ -192,16 +219,28 @@ void jumper_inputs(void) {
     const uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     const picpin* pins = Board->MGetPinsValues();
     const bool all = inputs_unknown.exchange(false);
+    const auto settings = [&](int i) { return (registers[(int)ports[i]][bits[i] / 8] >> (bits[i] % 8 * 4)) & 0xF; };
+    const auto pull_at = [&](int i) { return jumper_pull(settings(i), (registers[(int)ports[i]][2] >> bits[i]) & 1); };
+    jumper_net_t levels[PINS + 1];
+    if (joined) {
+        for (int i = 0; i < PINS; i++) {
+            if (nets[i] && ports[i] >= 0) {
+                jumper_net_add(&levels[(int)nets[i]], drives[i] ? drives[i].load() : 'z', pull_at(i), settings(i) & 4,
+                               pins[i].value);
+            }
+        }
+    }
     for (int i = 0; i < PINS; i++) {
         if (ports[i] < 0) {
             continue;
         }
         const uint32_t* port = registers[ports[i]];
-        const char pull = jumper_pull((port[bits[i] / 8] >> (bits[i] % 8 * 4)) & 0xF, (port[2] >> bits[i]) & 1);
-        if (pull == '-') {
-            continue;  // an output
+        const char pull = pull_at(i);
+        if (pull == '-' || drives[i] == 'p') {
+            continue;  // an output, or a part's
         }
-        const int level = jumper_input_level(drives[i] ? drives[i].load() : 'z', pull, now);
+        const int level = nets[i] ? jumper_net_level(&levels[(int)nets[i]], now)
+                                  : jumper_input_level(drives[i] ? drives[i].load() : 'z', pull, now);
         if (all || (int)((port[3] >> bits[i]) & 1) != level) {
             qemu_picsimlab_set_pin(i + 1, level);
         }
@@ -214,7 +253,7 @@ void jumper_inputs(void) {
 static bool drive_reply(board* Board, const char* args) {
     int pin, port, bit;
     char drive, extra;
-    if (sscanf(args, "%i %c %c", &pin, &drive, &extra) != 2 || pin < 1 || pin > PINS || !strchr("01zf", drive) ||
+    if (sscanf(args, "%i %c %c", &pin, &drive, &extra) != 2 || pin < 1 || pin > PINS || !strchr("01zfp", drive) ||
         !port_and_bit(Board, pin, port, bit)) {
         return false;
     }
@@ -223,6 +262,119 @@ static bool drive_reply(board* Board, const char* args) {
     qemu_mutex_lock_iothread();
     jumper_inputs();
     qemu_mutex_unlock_iothread();
+    return true;
+}
+
+static bool join_reply(board* Board, const char* args) {
+    int pin, net, port, bit;
+    char extra;
+    if (sscanf(args, "%i %i %c", &pin, &net, &extra) != 2 || pin < 1 || pin > PINS || net < 0 || net > PINS ||
+        !port_and_bit(Board, pin, port, bit)) {
+        return false;
+    }
+    nets[pin - 1] = net;
+    bool any = false;
+    for (const auto& number : nets) {
+        any |= number != 0;
+    }
+    joined = any;
+    inputs_active = true;
+    qemu_mutex_lock_iothread();
+    jumper_inputs();
+    qemu_mutex_unlock_iothread();
+    return true;
+}
+
+// Reads "10,11,12". Returns where it ends, or NULL if it makes no sense.
+static const char* read_pins(const char* text, int least, int most, std::vector<int>& pins) {
+    for (;;) {
+        char* end;
+        const long pin = strtol(text, &end, 10);
+        if (end == text || pin < least || pin > most || pins.size() >= 16) {
+            return NULL;
+        }
+        pins.push_back(pin);
+        if (*end != ',') {
+            return end;
+        }
+        text = end + 1;
+    }
+}
+
+static bool lit_reply(board* Board, const char* args, std::string& reply) {
+    std::vector<int> rows, columns;
+    const int most = Board->MGetPinCount();
+    const char* rest = read_pins(args, 0, most, rows);
+    if (!rest || *rest != ';' || !(rest = read_pins(rest + 1, 0, most, columns)) || *rest) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!lits.count(args)) {
+        if (lits.size() >= 8) {
+            lits.clear();  // most are of displays that have been wired differently since
+        }
+        jumper_lit_start(&lits[args], rows, columns);
+    }
+    jumper_active = true;
+    reply = "lit";
+    for (int mean : lits[args].mean) {
+        reply += format(" %llu", mean);
+    }
+    return true;
+}
+
+static bool trace_reply(board* Board, const char* args, std::string& reply) {
+    if (!strcmp(args, "read")) {
+        const uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        std::lock_guard<std::mutex> lock(mutex);
+        reply = format("trace t=%llu ", now) + jumper_trace_read(&trace, 1000);
+        return true;
+    }
+    std::vector<int> pins;
+    const char* rest = read_pins(args, 1, Board->MGetPinCount(), pins);
+    if (!rest || *rest || pins.size() > JUMPER_TRACE_PINS) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    jumper_trace_start(&trace, pins);
+    tracing = true;
+    jumper_active = true;
+    return true;
+}
+
+static bool lcd_reply(const char* args, std::string& reply) {
+    int number;
+    char extra;
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    if (sscanf(args, "%i %c", &number, &extra) != 1 || number < 0 || number >= (int)SpareParts.GetCount() ||
+        SpareParts.GetPart(number)->GetName() != "LCD hd44780") {
+        return false;
+    }
+    part* Part = SpareParts.GetPart(number);
+    const lcd_t* lcd = NULL;
+    for (unsigned int i = 0; i < Part->GetOutputCount() && !lcd; i++) {
+        if (!strcmp(Part->GetOutput(i)->name, "DS_LCD")) {
+            lcd = (const lcd_t*)Part->GetOutput(i)->status;
+        }
+    }
+    if (!lcd) {
+        return false;
+    }
+    char text[80];
+    snprintf(text, sizeof(text), "lcd on=%i cursor=%i blink=%i ", (lcd->flags & L_DON) != 0, lcd_cursor(lcd),
+             (lcd->flags & L_CBL) != 0);
+    reply = text;
+    std::string dots;
+    for (int line = 0; line < 2; line++) {
+        for (int column = 0; column < 16; column++) {
+            unsigned char columns[5];
+            reply += format("%02llx", lcd_look(lcd, line, column, columns));
+            for (unsigned char bits : columns) {
+                dots += format("%02llx", bits);
+            }
+        }
+    }
+    reply += ' ' + dots;
     return true;
 }
 
@@ -333,6 +485,18 @@ bool jumper_command(const char* command, std::string& reply) {
     }
     if (!strncmp(command, "drive ", 6)) {
         return drive_reply(Board, command + 6);
+    }
+    if (!strncmp(command, "join ", 5)) {
+        return join_reply(Board, command + 5);
+    }
+    if (!strncmp(command, "lit ", 4)) {
+        return lit_reply(Board, command + 4, reply);
+    }
+    if (!strncmp(command, "trace ", 6)) {
+        return trace_reply(Board, command + 6, reply);
+    }
+    if (!strncmp(command, "lcd ", 4)) {
+        return lcd_reply(command + 4, reply);
     }
     if (!strncmp(command, "wave ", 5)) {
         return wave_reply(Board, command + 5, reply);

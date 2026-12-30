@@ -97,6 +97,7 @@ static void picsimlab_write_pin(int pin, int value) {
     ioupdated = 1;
     g_pins[pin - 1].value = value;
     pins_changed = true;
+    jumper_pin_set(pin, value, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     // printf("pin[%i]=%i\n", pin, value);
 }
 

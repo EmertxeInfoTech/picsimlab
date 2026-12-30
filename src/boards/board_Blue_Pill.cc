@@ -573,7 +573,7 @@ void cboard_Blue_Pill::Run_CPU_ns(uint64_t time) {
             if (use_spare)
                 SpareParts.Process();
             if (jumper_active)
-                jumper_step(pins, inc_ns);
+                jumper_step(pins, inc_ns, timer.last - time + c);
 
             //  increment mean value counter if pin is high
             alm[pi] += pins[pi].value;

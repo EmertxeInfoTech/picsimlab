@@ -90,6 +90,12 @@ void lcd_rst(lcd_t* lcd);
 void lcd_init(lcd_t* lcd, unsigned char cnum, unsigned char lnum, board* pboard_);
 void lcd_end(lcd_t* lcd);
 void lcd_on(lcd_t* lcd, int onoff);
+// The character at a place on the display, and its dots: five columns, with the lowest bit at the top.
+unsigned char lcd_look(const lcd_t* lcd, int line, int column, unsigned char dots[5]);
+
+// Where the cursor is, 0-15 on the first line and 16-31 on the second, or -1 if it can't be seen.
+int lcd_cursor(const lcd_t* lcd);
+
 void lcd_draw(lcd_t* lcd, const unsigned int id, CanvasCmd_ft CanvasCmd, float x1, float y1, float w1, float h1,
               int picpwr);
 

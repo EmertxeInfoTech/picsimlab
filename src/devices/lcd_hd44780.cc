@@ -367,11 +367,6 @@ void lcd_cmd(lcd_t* lcd, char cmd) {
 void lcd_data(lcd_t* lcd, char data) {
     int j;
 
-    if (!(lcd->flags & L_DON)) {
-        lcd_cmd(lcd, data);
-        return;
-    }
-
     // switch betwwen 8 or 4 bits communication
     if (!(lcd->flags & L_DL)) {
         if (lcd->bc) {
@@ -576,6 +571,24 @@ void lcd_on(lcd_t* lcd, int onoff) {
         lcd->flags = 0;
     };
     lcd_rst(lcd);
+}
+
+unsigned char lcd_look(const lcd_t* lcd, int line, int column, unsigned char dots[5]) {
+    const int place = ((column - lcd->shift) % 40 + 40) % 40;
+    const unsigned char character = lcd->ddram_char[place + (line ? 40 : 0)];
+    for (int x = 0; x < 5; x++) {
+        dots[x] = character < 0x20 ? lcd->cgram[character & 0x07][x] : LCDfont[character - 0x20][x];
+    }
+    return character;
+}
+
+int lcd_cursor(const lcd_t* lcd) {
+    if (!(lcd->flags & L_CON) || lcd->addr_mode != LCD_ADDR_DDRAM) {
+        return -1;
+    }
+    const int line = lcd->addr_counter >= 40;
+    const int column = ((lcd->addr_counter - line * 40 + lcd->shift) % 40 + 40) % 40;
+    return column < 16 ? line * 16 + column : -1;
 }
 
 void lcd_draw(lcd_t* lcd, const int unsigned id, CanvasCmd_ft CanvasCmd, float x1, float y1, float w1, float h1,

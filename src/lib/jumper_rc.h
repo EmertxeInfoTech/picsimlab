@@ -26,8 +26,16 @@
 //
 //   jumper info                 jumper 1 pid=<process id>
 //   jumper pins                 t=<ns> then <pin>:<I|O>:<level>:<mean 0-200>:<pull> for each pin
-//   jumper drive <pin> <0|1|z|f>  puts a level on an input; z takes it off, f leaves a loose wire that picks up noise.
+//   jumper drive <pin> <0|1|z|f|p>  puts a level on an input; z takes it off, f leaves a loose wire that picks up noise,
+//                               and p leaves the pin to PICSimLab's parts.
 //                               From the first of these on, inputs also follow their pull resistors.
+//   jumper join <pin> <net>     joins the pin to all others of the same net (1-48), as a wire does; 0 takes it out
+//   jumper lit <pins>;<pins>    lit <mean 0-200>... for each pair of a row and a column, row by row: how much of the
+//                               time both are high. The first call for these pins starts measuring. Pin 0 is always high.
+//   jumper trace <pins>         records every change of up to eight pins
+//   jumper trace read           trace t=<ns now> base=<ns> lost=<count> <changes>, as in jumper_trace.h
+//   jumper lcd <part>           lcd on=<0|1> cursor=<place 0-31, or -1> blink=<0|1> <32 characters> <5 columns of dots for
+//                               each>, both in hexadecimal; the lowest bit of a column is at the top
 //   jumper wave <pin>           wave <pin> edges=<count> period=<ns> high=<ns>; the first call starts measuring
 //   jumper uart read <1-3>      uart <n> lost=<count> <hex bytes the program has sent>
 //   jumper uart write <1-3> <hex bytes for the program>
@@ -51,11 +59,14 @@ void jumper_uart_sent(int id, uint8_t value);
 // The chip is about to restart: forget text the old run sent or was waiting for.
 void jumper_uart_reset(void);
 
-// True once a wave is being measured.
+// True once something is being measured.
 extern std::atomic<bool> jumper_active;
 
 // Call for every step of emulated time while jumper_active is true.
-void jumper_step(const picpin* pins, uint64_t inc_ns);
+void jumper_step(const picpin* pins, uint64_t inc_ns, uint64_t now_ns);
+
+// The program has set a pin, at exactly this time. The caller holds the emulator's lock.
+void jumper_pin_set(int pin, int level, uint64_t now_ns);
 
 // Puts on every input what it should read now. The emulator calls this before the program reads a port and after it
 // has set one up. The caller holds the emulator's lock.
