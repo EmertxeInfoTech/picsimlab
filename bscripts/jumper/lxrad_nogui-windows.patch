@@ -1,21 +1,3 @@
-diff --git a/include/win_compat.h b/include/win_compat.h
-new file mode 100644
-index 0000000..26859cd
---- /dev/null
-+++ b/include/win_compat.h
-@@ -0,0 +1,12 @@
-+// Names this library expects from Linux system headers. Included ahead of every file in Windows builds.
-+#pragma once
-+#ifdef __cplusplus
-+#include <pthread.h>
-+#include <sys/time.h>
-+#include <direct.h>
-+#include <sys/stat.h>
-+typedef unsigned int uint;
-+inline int mkdir(const char* name, int) { return _mkdir(name); }
-+#define DT_DIR 4
-+#define DT_REG 8
-+#endif
 diff --git a/lib/cfilelist.cc b/lib/cfilelist.cc
 index 47249ff..aae3938 100644
 --- a/lib/cfilelist.cc
@@ -68,7 +50,7 @@ index 47249ff..aae3938 100644
  
  void
 diff --git a/lib/lxutils.cc b/lib/lxutils.cc
-index a341a55..4e61ed8 100644
+index a341a55..9f2391e 100644
 --- a/lib/lxutils.cc
 +++ b/lib/lxutils.cc
 @@ -30,11 +30,15 @@
@@ -159,19 +141,19 @@ index a341a55..4e61ed8 100644
  lxString
  lxGetHomeDir(void)
  {
-+#ifdef _WIN_
 + // The program that starts the engine chooses this folder, so it can never touch
 + // the settings of a PICSimLab the user has installed.
 + const char * folder = getenv ("JUMPER_HOME");
 + if (folder && folder[0])
 +  return lxString (folder) + "/";
++#ifdef _WIN_
 + folder = getenv ("APPDATA");
 + return lxString (folder ? folder : "C:") + "/jumper-engine/";
 +#else
   const char * login = getlogin ();
   if (login && login[0])
    return lxString ("/home/") + login + "/";
-@@ -907,27 +950,47 @@ lxGetHomeDir(void)
+@@ -907,27 +950,53 @@ lxGetHomeDir(void)
    return lxString (pw->pw_dir) + "/";
  
   return "/home/";
@@ -182,10 +164,14 @@ index a341a55..4e61ed8 100644
  lxString
  lxGetUserDataDir(lxString appname)
  {
-+#ifdef _WIN_
-+ lxString dir = lxGetHomeDir ();
-+ return dir.substr (0, dir.length () - 1);
-+#else
++#ifndef _WIN_
++ if (getenv ("JUMPER_HOME"))
++#endif
++ {
++  lxString dir = lxGetHomeDir ();
++  return dir.substr (0, dir.length () - 1);
++ }
++#ifndef _WIN_
   return lxGetHomeDir () + "." + appname;
 +#endif
  }
@@ -196,6 +182,8 @@ index a341a55..4e61ed8 100644
 +#ifdef _WIN_
 + return lxGetHomeDir ();
 +#else
++ if (getenv ("JUMPER_HOME"))
++  return lxGetHomeDir ();
   return "/tmp/";
 +#endif
  }

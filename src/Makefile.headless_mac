@@ -1,0 +1,30 @@
+# Mac build of the engine with no windows of its own, for developing Jumper.
+# Use bscripts/jumper/build_headless_mac.sh, which prepares DEPS and NOGUI.
+
+include Makefile.Common
+
+CXX = clang++
+BREW ?= /opt/homebrew
+SIMAVR = $(DEPS)/simavr/simavr
+UCSIM = $(DEPS)/uCsim_picsimlab/picsimlab
+PKG_CONFIG = -I$(BREW)/include/glib-2.0 -I$(BREW)/lib/glib-2.0/include
+
+override CXXFLAGS += -D_ARCH_=\"macOS_headless\" -D_DATE_=\"${DATE}\" -D_VERSION_=\"$(VERSION)\"
+override CXXFLAGS += -D_SHARE_=\"share/\" -D_LIB_=\"lib/\" -DEXT_BROWSER -DNO_TOOLS
+override CXXFLAGS += -D_LX_NOGUI -D_REENTRANT -include sys/types.h -Wall -O2 -std=c++17
+override CXXFLAGS += -I$(NOGUI)/include -I$(DEPS)/include
+override CXXFLAGS += -I$(BREW)/opt/openal-soft/include -I$(BREW)/include
+
+LIBS = $(NOGUI)/lib/liblxrad_NOGUI.a $(DEPS)/picsim/src/libpicsim.a $(UCSIM)/libucsim.a
+LIBS += $(wildcard $(SIMAVR)/obj-*/libsimavr.a) -L$(BREW)/opt/openal-soft/lib -lopenal -L$(BREW)/lib -lgpsim -lelf -lcurl
+
+all: $(OBJS)
+	@echo "Linking picsimlab_headless"
+	@$(CXX) $(OBJS) -o picsimlab_headless $(LIBS)
+
+%.o: %.cc
+	@echo "Compiling $<"
+	@$(CXX) -c $(CXXFLAGS) $< -o $@
+
+clean:
+	rm -f picsimlab_headless *.o */*.o
