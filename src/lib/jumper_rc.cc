@@ -236,10 +236,11 @@ void jumper_inputs(void) {
         }
         const uint32_t* port = registers[ports[i]];
         const char pull = pull_at(i);
-        if (pull == '-' || drives[i] == 'p') {
-            continue;  // an output, or a part's
+        if (pull == '-') {
+            continue;  // an output
         }
-        const int level = nets[i] ? jumper_net_level(&levels[(int)nets[i]], now)
+        // A part's level only reaches the chip if it differs from what was last on the pin, also from the program itself.
+        const int level = drives[i] == 'p' ? pins[i].value : nets[i] ? jumper_net_level(&levels[(int)nets[i]], now)
                                   : jumper_input_level(drives[i] ? drives[i].load() : 'z', pull, now);
         if (all || (int)((port[3] >> bits[i]) & 1) != level) {
             qemu_picsimlab_set_pin(i + 1, level);
