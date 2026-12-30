@@ -436,8 +436,11 @@ static void user_timeout_cb(void* opaque) {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     timer_mod_ns(board->timer.qtimer, now + board->timer.timeout);
     if (PICSimLab.GetSimulationRun()) {
-        ioupdated = 0;
-        board->Run_CPU_ns(GotoNow());
+        const int64_t time = GotoNow();
+        board->Run_CPU_ns(time);
+        if (time > 0) {
+            ioupdated = 0;  // only now have the parts seen the last change
+        }
     } else {
         board->timer.last = now;
     }

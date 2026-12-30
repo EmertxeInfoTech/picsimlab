@@ -31,6 +31,8 @@
 
 #include <unistd.h>
 
+std::recursive_mutex jumper_parts_lock;
+
 // Global objects;
 CSpareParts SpareParts;
 
@@ -77,6 +79,7 @@ part* CSpareParts::GetPart(const unsigned int partn) {
 }
 
 part* CSpareParts::AddPart(const char* partname, const int x, const int y) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     if (partsc >= MAX_PARTS) {
         PICSimLab.RegisterError("PICSimLab", "Maximum number of spare parts reached!");
         return NULL;
@@ -96,6 +99,7 @@ part* CSpareParts::AddPart(const char* partname, const int x, const int y) {
 }
 
 void CSpareParts::DeleteParts(void) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     int partsc_ = partsc;
     partsc = 0;
     partsc_aup = 0;
@@ -343,6 +347,7 @@ bool CSpareParts::LoadPinAlias(std::string fname, unsigned char show_error_msg) 
 }
 
 bool CSpareParts::LoadConfig(std::string fname, const int disable_debug) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     char name[256];
     char temp[4096];
     int x, y;
@@ -558,6 +563,7 @@ bool CSpareParts::LoadConfig(std::string fname, const int disable_debug) {
 }
 
 void CSpareParts::DeletePart(const unsigned int partn) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     if ((unsigned int)partn >= partsc) {
         return;
     }
@@ -632,6 +638,7 @@ void CSpareParts::PostProcess(void) {
 }
 
 void CSpareParts::Reset(void) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     Pins = (picpin*)pboard->MGetPinsValues();
     for (unsigned int i = 0; i < GetCount(); i++) {
         parts[i]->Reset();

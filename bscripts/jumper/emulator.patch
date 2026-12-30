@@ -476,3 +476,26 @@ diff --git a/hw/gpio/stm32_gpio.c b/hw/gpio/stm32_gpio.c
              break;
          case GPIOx_IDR_OFFSET:
              STM32_RO_REG(offset);
+diff --git a/hw/arm/stm32_i2c.c b/hw/arm/stm32_i2c.c
+--- a/hw/arm/stm32_i2c.c
++++ b/hw/arm/stm32_i2c.c
+@@ -220,6 +220,9 @@
+ {
+     stm32_i2c_state *s = opaque;
+ 
++    if (s->done & R_I2C_SR1_ADDR_BIT) {
++        s->clrseq = 0; /* SR1 must be read again to clear this one */
++    }
+     s->regs[R_I2C_SR1] |= s->done;
+     s->done = 0;
+     stm32_i2c_update_irq(s);
+@@ -311,9 +314,6 @@
+            stm32_i2c_receive(s);
+            stm32_i2c_update_irq(s);
+        break;
+-       default:
+-           s->clrseq = 0;
+-       break;
+     }
+     if(s->needstop){ 
+         stm32_i2c_stop(s);

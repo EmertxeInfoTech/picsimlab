@@ -341,6 +341,7 @@ void cboard_Arduino_Uno::Draw(void) {
 }
 
 void cboard_Arduino_Uno::Run_CPU(void) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     int i;
     // int j;
     unsigned char pi;

@@ -525,6 +525,7 @@ void cboard_Blue_Pill::PwmStep(void) {
 }
 
 void cboard_Blue_Pill::Run_CPU_ns(uint64_t time) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     static unsigned char pi = 0;
     static unsigned int alm[64];
     static const int pinc = MGetPinCount();

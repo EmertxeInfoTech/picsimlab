@@ -26,10 +26,14 @@
 #ifndef SPAREPARTS
 #define SPAREPARTS
 
+#include <mutex>
 #include <atomic>
 #include "draw.h"
 #include "part.h"
 #include "types.h"
+
+// Held while the parts run and while their list changes.
+extern std::recursive_mutex jumper_parts_lock;
 
 class CSpareParts {
 public:
