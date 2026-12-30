@@ -56,18 +56,20 @@ index 4e0452d..49ddb28 100644
  {
      s->RCC_CSR_LPWRRSTFb = new_value >> RCC_CSR_LPWRRSTF_BIT;
 diff --git a/hw/timer/stm32_timer.c b/hw/timer/stm32_timer.c
-index d33b3ca..417d5c2 100644
+index d33b3ca..3c0a61f 100644
 --- a/hw/timer/stm32_timer.c
 +++ b/hw/timer/stm32_timer.c
-@@ -61,6 +61,7 @@
+@@ -61,6 +61,9 @@
  #define TIMER_DMAR_OFFSET  0x4C
  
  #define TIMER_CEN          0x1
-+#define TIMER_OPM          0x8   /* one pulse; bit 2 is URS */
++#define TIMER_UDIS         0x2   /* no update events */
++#define TIMER_URS          0x4   /* UG doesn't set the update flag */
++#define TIMER_OPM          0x8   /* one pulse */
  
  enum
  {
-@@ -75,6 +76,9 @@ struct Stm32Timer {
+@@ -75,6 +78,9 @@ struct Stm32Timer {
  
      MemoryRegion  iomem;
      ptimer_state *timer;
@@ -77,7 +79,7 @@ index d33b3ca..417d5c2 100644
      qemu_irq      irq;
  
      /* Properties */
-@@ -115,47 +119,58 @@ struct Stm32Timer {
+@@ -115,47 +121,58 @@ struct Stm32Timer {
  
  static void stm32_timer_freq(Stm32Timer *s)
  {
@@ -151,21 +153,21 @@ index d33b3ca..417d5c2 100644
 -    if (s->countMode == TIMER_UP_COUNT)
 -    {
 -        ptimer_set_count(s->timer, s->arr - (cnt & 0xfffff));
+-    }
+-    else
+-    {
+-        ptimer_set_count(s->timer, cnt & 0xffff);
 +    cnt = MIN(cnt, s->arr);
 +    if (stm32_timer_period(s) == 0) {
 +        return;
      }
--    else
--    {
--        ptimer_set_count(s->timer, cnt & 0xffff);
--    }
 -    
 +    ptimer_set_count(s->timer, s->countMode == TIMER_UP_COUNT ?
 +                               stm32_timer_period(s) - cnt : cnt + 1);
  }
  static void stm32_timer_set_count_safe(Stm32Timer *s, uint32_t cnt)
  {
-@@ -195,7 +210,9 @@ static void stm32_timer_update(Stm32Timer *s)
+@@ -195,7 +212,9 @@ static void stm32_timer_update(Stm32Timer *s)
      {
          DPRINTF("%s Enabling timer\n", stm32_periph_name(s->periph));
          
@@ -176,9 +178,41 @@ index d33b3ca..417d5c2 100644
          
      }
      else
-@@ -229,14 +246,7 @@ static void stm32_timer_tick(void *opaque)
+@@ -211,15 +230,19 @@ static void stm32_timer_update_safe(Stm32Timer *s)
+     ptimer_transaction_commit(s->timer);
+ }
+ 
+-static void stm32_timer_update_UIF(Stm32Timer *s, uint8_t value) {
+-    
+-  if(!(s->sr & 0x1))
+-   {
+-    //s->sr &= ~0x1; /* update interrupt flag in status reg */
+-    s->sr |= (value & 0x1); 
+-    s->dier |= 0x01; //FIXME what value must be used? RESET = 0
+-    qemu_set_irq(s->irq, value);
+-   }
++/* The interrupt is asked for while the update flag is set and its interrupt is on. */
++static void stm32_timer_update_irq(Stm32Timer *s)
++{
++    qemu_set_irq(s->irq, (s->sr & s->dier & 0x1) != 0);
++}
++
++/* An update event, from the counter or from the UG bit. */
++static void stm32_timer_set_UIF(Stm32Timer *s)
++{
++    if (!(s->cr1 & TIMER_UDIS)) {
++        s->sr |= 0x1;
++        stm32_timer_update_irq(s);
++    }
+ }
+ 
+ static void stm32_timer_tick(void *opaque)
+@@ -227,16 +250,9 @@ static void stm32_timer_tick(void *opaque)
+     Stm32Timer *s = (Stm32Timer *)opaque;
+     DPRINTF("%s Alarm raised\n", stm32_periph_name(s->periph));
      s->itr = 1;
-     stm32_timer_update_UIF(s, 1);
+-    stm32_timer_update_UIF(s, 1);
++    stm32_timer_set_UIF(s);
  
 -    if (s->countMode == TIMER_UP_COUNT)
 -    {
@@ -192,7 +226,7 @@ index d33b3ca..417d5c2 100644
  
      if (s->cr1 & 0x0060) /* CMS */
      {
-@@ -250,13 +260,11 @@ static void stm32_timer_tick(void *opaque)
+@@ -250,13 +266,11 @@ static void stm32_timer_tick(void *opaque)
          }
      }
  
@@ -209,16 +243,37 @@ index d33b3ca..417d5c2 100644
      }
  }
  
-@@ -381,7 +389,7 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+@@ -364,12 +378,13 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+         break;
+     case TIMER_DIER_OFFSET:
+         s->dier = value & 0x5F5F;
++        stm32_timer_update_irq(s);
+         DPRINTF("%s dier = %x\n", stm32_periph_name(s->periph), s->dier);
+         break;
+     case TIMER_SR_OFFSET:
+-        s->sr ^= (value ^ 0xFFFF);
+-        s->sr &= 0x1eFF;
+-        stm32_timer_update_UIF(s, s->sr & 0x1);
++        /* Writing 0 clears a flag. Writing 1 changes nothing. */
++        s->sr &= value & 0x1eFF;
++        stm32_timer_update_irq(s);
+         DPRINTF("%s sr = %x\n", stm32_periph_name(s->periph), s->sr);
+         break;
+     case TIMER_EGR_OFFSET:
+@@ -381,8 +396,11 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          if (value & 0x1) {
               /* UG bit - reload count */
              ptimer_transaction_begin(s->timer);
 -            ptimer_set_limit(s->timer, s->arr, 1);
 +            ptimer_set_limit(s->timer, stm32_timer_period(s), 1);
              ptimer_transaction_commit(s->timer);
++            if (!(s->cr1 & TIMER_URS)) {
++                stm32_timer_set_UIF(s);
++            }
          }
          DPRINTF("%s egr = %x\n", stm32_periph_name(s->periph), s->egr);
-@@ -409,16 +417,17 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+         break;
+@@ -409,16 +427,17 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          ptimer_transaction_begin(s->timer);
          stm32_timer_freq(s);
          ptimer_transaction_commit(s->timer);
@@ -239,16 +294,44 @@ index d33b3ca..417d5c2 100644
          qemu_set_irq( s->sync_irq[0], (0xD00000|  ((clk_freq & 0x3FFFF )<<2)));
          stm32_timer_sync_duty(s, 0, s->ccr1);
          stm32_timer_sync_duty(s, 1, s->ccr2);
-@@ -497,7 +506,8 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
+@@ -497,8 +516,20 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
      stm32_rcc_set_periph_clk_irq(s->stm32_rcc, s->periph, clk_irq[0]);
  
  
 -    s->timer = ptimer_init(stm32_timer_tick, s, PTIMER_POLICY_LEGACY);
 +    s->timer = ptimer_init(stm32_timer_tick, s, PTIMER_POLICY_NO_COUNTER_ROUND_DOWN);
 +    s->clock = clock_new(OBJECT(s), "counter-clock");
++}
++
++static void stm32_timer_reset(DeviceState *dev)
++{
++    Stm32Timer *s = STM32_TIMER(dev);
  
++    ptimer_transaction_begin(s->timer);
++    ptimer_stop(s->timer);
++    ptimer_set_limit(s->timer, 0, 1);
++    ptimer_transaction_commit(s->timer);
++    s->countMode = TIMER_UP_COUNT;
++    s->itr = 0;
      s->cr1   = 0;
      s->dier  = 0;
+     s->sr    = 0;
+@@ -512,6 +543,7 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
+     s->ccr2  = 0;
+     s->ccr3  = 0;
+     s->ccr4  = 0;
++    stm32_timer_update_irq(s);
+ }
+ 
+ static int stm32_timer_pre_save(void *opaque)
+@@ -577,6 +609,7 @@ static void stm32_timer_class_init(ObjectClass *klass, void *data)
+     //dc->no_user = 1;
+     dc->vmsd = &vmstate_stm32;
+     dc->realize = stm32_timer_realize;
++    device_class_set_legacy_reset(dc, stm32_timer_reset);
+     device_class_set_props(dc, stm32_timer_properties);
+     
+ }
 diff --git a/include/hw/arm/stm32.h b/include/hw/arm/stm32.h
 index 0482387..d467d35 100644
 --- a/include/hw/arm/stm32.h
