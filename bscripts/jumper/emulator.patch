@@ -56,29 +56,51 @@ index 4e0452d..49ddb28 100644
  {
      s->RCC_CSR_LPWRRSTFb = new_value >> RCC_CSR_LPWRRSTF_BIT;
 diff --git a/hw/timer/stm32_timer.c b/hw/timer/stm32_timer.c
-index d33b3ca..13a6102 100644
+index d33b3ca..8cd9c8f 100644
 --- a/hw/timer/stm32_timer.c
 +++ b/hw/timer/stm32_timer.c
-@@ -115,14 +115,12 @@ struct Stm32Timer {
+@@ -75,6 +75,9 @@ struct Stm32Timer {
+ 
+     MemoryRegion  iomem;
+     ptimer_state *timer;
++    Clock        *clock;
++    uint32_t      clock_hz;   /* what the ptimer was last set to */
++    uint32_t      clock_psc;
+     qemu_irq      irq;
+ 
+     /* Properties */
+@@ -115,47 +118,58 @@ struct Stm32Timer {
  
  static void stm32_timer_freq(Stm32Timer *s)
  {
 -    // Why do we need to multiply the frequency by 2?  This is how real hardware
 -    // behaves.
 -    uint32_t clk_freq = 2*stm32_rcc_get_periph_freq(s->stm32_rcc, s->periph) / (s->psc + 1);
-+    uint32_t clk_freq = stm32_rcc_get_timer_freq(s->stm32_rcc, s->periph) / (s->psc + 1);
-     DPRINTF
-     (
+-    DPRINTF
+-    (
 -        "%s Update freq = 2 * %d / %d = %d\n",
-+        "%s Update freq = %d / %d = %d\n",
-         stm32_periph_name(s->periph),
+-        stm32_periph_name(s->periph),
 -        stm32_rcc_get_periph_freq(s->stm32_rcc, s->periph),
-+        stm32_rcc_get_timer_freq(s->stm32_rcc, s->periph),
-         (s->psc + 1),
-         clk_freq
-     );
-@@ -131,6 +129,18 @@ static void stm32_timer_freq(Stm32Timer *s)
+-        (s->psc + 1),
+-        clk_freq
+-    );
+-    if(clk_freq != 0) {
+-        ptimer_set_freq(s->timer, clk_freq);
++    uint32_t hz = stm32_rcc_get_timer_freq(s->stm32_rcc, s->periph);
++
++    if (hz == 0 || (hz == s->clock_hz && s->psc == s->clock_psc)) {
++        return;
      }
++    s->clock_hz = hz;
++    s->clock_psc = s->psc;
++    clock_set_hz(s->clock, hz);
++    ptimer_set_period_from_clock(s->timer, s->clock, s->psc + 1);
++}
++
++/* A period is ARR+1 ticks. With ARR at 0 the counter stands still. */
++static uint32_t stm32_timer_period(Stm32Timer *s)
++{
++    return s->arr ? s->arr + 1 : 0;
  }
  
 +/* What the host needs to make the PWM outputs: clock, PSC, ARR, CCR1 to CCR4 */
@@ -93,10 +115,96 @@ index d33b3ca..13a6102 100644
 +    regs[6] = s->ccr4;
 +}
 +
++/* The ptimer counts from the period down to 1, whichever way the chip's counter goes. */
  static uint32_t stm32_timer_get_count(Stm32Timer *s)
  {
-     uint64_t cnt = ptimer_get_count(s->timer);
-@@ -409,7 +419,7 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+-    uint64_t cnt = ptimer_get_count(s->timer);
+-    if (s->countMode == TIMER_UP_COUNT)
+-    {
+-        return s->arr - (cnt & 0xfffff);
++    uint32_t period = stm32_timer_period(s);
++    uint32_t left = MIN(ptimer_get_count(s->timer), period);
++
++    if (period == 0) {
++        return 0;
+     }
+-    else
+-    {
+-        return (cnt & 0xffff);
++    if (s->countMode == TIMER_UP_COUNT) {
++        return MIN(period - left, s->arr);
+     }
++    return left ? left - 1 : 0;
+ }
+ 
+ static void stm32_timer_set_count(Stm32Timer *s, uint32_t cnt)
+ {
+-    
+-    if (s->countMode == TIMER_UP_COUNT)
+-    {
+-        ptimer_set_count(s->timer, s->arr - (cnt & 0xfffff));
++    cnt = MIN(cnt, s->arr);
++    if (stm32_timer_period(s) == 0) {
++        return;
+     }
+-    else
+-    {
+-        ptimer_set_count(s->timer, cnt & 0xffff);
+-    }
+-    
++    ptimer_set_count(s->timer, s->countMode == TIMER_UP_COUNT ?
++                               stm32_timer_period(s) - cnt : cnt + 1);
+ }
+ static void stm32_timer_set_count_safe(Stm32Timer *s, uint32_t cnt)
+ {
+@@ -195,7 +209,9 @@ static void stm32_timer_update(Stm32Timer *s)
+     {
+         DPRINTF("%s Enabling timer\n", stm32_periph_name(s->periph));
+         
+-        ptimer_run(s->timer, !(s->cr1 & 0x04));
++        if (stm32_timer_period(s)) {
++            ptimer_run(s->timer, !!(s->cr1 & 0x04));
++        }
+         
+     }
+     else
+@@ -229,14 +245,7 @@ static void stm32_timer_tick(void *opaque)
+     s->itr = 1;
+     stm32_timer_update_UIF(s, 1);
+ 
+-    if (s->countMode == TIMER_UP_COUNT)
+-    {
+-        stm32_timer_set_count(s, 0);
+-    }
+-    else
+-    {
+-        stm32_timer_set_count(s, s->arr);
+-    }
++    /* The ptimer has already started the next period, exactly when the last one ended. */
+ 
+     if (s->cr1 & 0x0060) /* CMS */
+     {
+@@ -254,10 +263,6 @@ static void stm32_timer_tick(void *opaque)
+     {
+         s->cr1 &= 0xFFFE;
+     }
+-    else
+-    {
+-        stm32_timer_update(s);
+-    }
+ }
+ 
+ static uint64_t stm32_timer_read(void *opaque, hwaddr offset,
+@@ -381,7 +386,7 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+         if (value & 0x1) {
+              /* UG bit - reload count */
+             ptimer_transaction_begin(s->timer);
+-            ptimer_set_limit(s->timer, s->arr, 1);
++            ptimer_set_limit(s->timer, stm32_timer_period(s), 1);
+             ptimer_transaction_commit(s->timer);
+         }
+         DPRINTF("%s egr = %x\n", stm32_periph_name(s->periph), s->egr);
+@@ -409,16 +414,17 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          ptimer_transaction_begin(s->timer);
          stm32_timer_freq(s);
          ptimer_transaction_commit(s->timer);
@@ -105,8 +213,11 @@ index d33b3ca..13a6102 100644
          qemu_set_irq( s->sync_irq[0], (0xD00000|  ((clk_freq & 0x3FFFF )<<2)));
          break;
      case TIMER_ARR_OFFSET:
-@@ -418,7 +428,7 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
-         ptimer_set_limit(s->timer, s->arr, 1);
+         s->arr = value & 0xffff;
+         ptimer_transaction_begin(s->timer);
+-        ptimer_set_limit(s->timer, s->arr, 1);
++        ptimer_set_limit(s->timer, stm32_timer_period(s), 1);
++        stm32_timer_update(s);
          ptimer_transaction_commit(s->timer);
          DPRINTF("%s arr = %x\n", stm32_periph_name(s->periph), s->arr);
 -        clk_freq = 2 * stm32_rcc_get_periph_freq(s->stm32_rcc, s->periph) / ((s->psc + 1)*(s->arr + 1));
@@ -114,6 +225,16 @@ index d33b3ca..13a6102 100644
          qemu_set_irq( s->sync_irq[0], (0xD00000|  ((clk_freq & 0x3FFFF )<<2)));
          stm32_timer_sync_duty(s, 0, s->ccr1);
          stm32_timer_sync_duty(s, 1, s->ccr2);
+@@ -497,7 +503,8 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
+     stm32_rcc_set_periph_clk_irq(s->stm32_rcc, s->periph, clk_irq[0]);
+ 
+ 
+-    s->timer = ptimer_init(stm32_timer_tick, s, PTIMER_POLICY_LEGACY);
++    s->timer = ptimer_init(stm32_timer_tick, s, PTIMER_POLICY_NO_COUNTER_ROUND_DOWN);
++    s->clock = clock_new(OBJECT(s), "counter-clock");
+ 
+     s->cr1   = 0;
+     s->dier  = 0;
 diff --git a/include/hw/arm/stm32.h b/include/hw/arm/stm32.h
 index 0482387..d467d35 100644
 --- a/include/hw/arm/stm32.h
