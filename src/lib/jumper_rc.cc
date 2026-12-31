@@ -34,6 +34,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <memory>
@@ -41,6 +42,7 @@
 
 #include "../sim_backend/bsim_jumper_avr.h"
 #include "../sim_backend/bsim_qemu.h"
+#include "jumper_answer.h"
 #include "jumper_inputs.h"
 #include "jumper_lit.h"
 #include "jumper_net.h"
@@ -79,6 +81,12 @@ static std::atomic<bool> inputs_unknown(true);  // after a restart the emulator 
 
 static void deliver(void* opaque);
 
+// Sensors that answer. Whoever uses them holds the emulator's lock.
+#define ANSWERS 8
+static jumper_answer_t answers[ANSWERS];
+static bool answering = false;  // any at all
+uint64_t jumper_avr_answer_due = UINT64_MAX;
+
 // The chip stands still, or runs on this thread, while one of these is there.
 struct chip_lock_t {
     chip_lock_t() {
@@ -99,6 +107,63 @@ struct chip_lock_t {
 
 static uint64_t chip_now(void) {
     return jumper_avr ? jumper_avr_now() : qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+static void answer_due(void* opaque);
+
+static void schedule_answer(jumper_answer_t* answer) {
+    if (jumper_avr) {
+        jumper_avr_answer_due = UINT64_MAX;
+        for (const jumper_answer_t& other : answers) {
+            if (other.due) {
+                const uint64_t cycle = (uint64_t)(other.due * (jumper_avr->frequency / 1e9)) + 1;
+                jumper_avr_answer_due = std::min(jumper_avr_answer_due, cycle);
+            }
+        }
+        return;
+    }
+    static QEMUTimer* timers[ANSWERS];
+    QEMUTimer*& timer = timers[answer - answers];
+    if (!timer) {
+        timer = (QEMUTimer*)calloc(1, sizeof(QEMUTimer));
+        timer_init_full(timer, NULL, QEMU_CLOCK_VIRTUAL, 1, 0, answer_due, answer);
+    }
+    if (answer->due) {
+        timer_mod_ns(timer, answer->due);
+    }
+}
+
+// A pin has this level now. The sensors that wait for it may begin to answer.
+static void ask(int pin, int level, uint64_t now) {
+    if (!answering) {
+        return;
+    }
+    for (jumper_answer_t& answer : answers) {
+        if (answer.watch && jumper_answer_see(&answer, pin, level, now)) {
+            schedule_answer(&answer);
+        }
+    }
+}
+
+// It is time for the next change of an answer.
+static void answer_due(void* opaque) {
+    jumper_answer_t* answer = (jumper_answer_t*)opaque;
+    const uint64_t now = chip_now();
+    if (jumper_answer_step(answer, now)) {
+        drives[answer->pin - 1] = answer->now ? '1' : '0';
+        jumper_inputs();
+        jumper_pin_set(answer->pin, PICSimLab.GetBoard()->MGetPinsValues()[answer->pin - 1].value, now);
+    }
+    schedule_answer(answer);
+}
+
+void jumper_avr_answer(void) {
+    jumper_avr_answer_due = UINT64_MAX;
+    for (jumper_answer_t& answer : answers) {
+        if (answer.due) {
+            answer_due(&answer);
+        }
+    }
 }
 
 static uint64_t avr_uart_due = 0;  // when the next byte has arrived, in clock cycles
@@ -144,6 +209,13 @@ void jumper_uart_reset(void) {
 }
 
 void jumper_step(const picpin* pins, uint64_t inc_ns, uint64_t now_ns) {
+    if (answering) {
+        for (const jumper_answer_t& answer : answers) {
+            if (answer.watch) {
+                ask(answer.watch, pins[answer.watch - 1].value, now_ns);
+            }
+        }
+    }
     std::lock_guard<std::mutex> lock(mutex);
     for (auto& lit : lits) {
         jumper_lit_step(&lit.second, pins, inc_ns);
@@ -162,6 +234,7 @@ void jumper_pin_set(int pin, int level, uint64_t now_ns) {
         std::lock_guard<std::mutex> lock(mutex);
         jumper_trace_see(&trace, pin, level, now_ns);
     }
+    ask(pin, level, now_ns);
     if (joined) {
         jumper_inputs();  // another pin may be waiting for this one, with an interrupt
     }
@@ -185,6 +258,11 @@ int jumper_avr_receive(void) {
 
 void jumper_avr_edges(const picpin* pins) {
     const uint64_t now = jumper_avr_now();
+    for (const jumper_answer_t& answer : answers) {
+        if (answer.watch) {
+            ask(answer.watch, pins[answer.watch - 1].value, now);
+        }
+    }
     std::lock_guard<std::mutex> lock(mutex);
     for (int pin : trace.pins) {
         jumper_trace_see(&trace, pin, pins[pin - 1].value, now);
@@ -225,6 +303,7 @@ static void avr_inputs(void) {
                                   : jumper_input_level(drives[i] ? drives[i].load() : 'z', pull, now);
         if (pins[i].value != level) {
             Board->MSetPin(i + 1, level);
+            ask(i + 1, level, now);
         }
     }
 }
@@ -321,7 +400,14 @@ void jumper_inputs(void) {
     const picpin* pins = Board->MGetPinsValues();
     const bool all = inputs_unknown.exchange(false);
     const auto settings = [&](int i) { return (registers[(int)ports[i]][bits[i] / 8] >> (bits[i] % 8 * 4)) & 0xF; };
-    const auto pull_at = [&](int i) { return jumper_pull(settings(i), (registers[(int)ports[i]][2] >> bits[i]) & 1); };
+    // An open-drain output that is high lets go of its wire, so it reads what else is on it.
+    const auto released = [&](int i) {
+        return (settings(i) & 3) && (settings(i) & 0xC) == 4 && ((registers[(int)ports[i]][2] >> bits[i]) & 1) &&
+               (nets[i] || drives[i] == '0' || drives[i] == '1');
+    };
+    const auto pull_at = [&](int i) {
+        return released(i) ? 'f' : jumper_pull(settings(i), (registers[(int)ports[i]][2] >> bits[i]) & 1);
+    };
     jumper_net_t levels[PINS + 1];
     if (joined) {
         for (int i = 0; i < PINS; i++) {
@@ -348,6 +434,7 @@ void jumper_inputs(void) {
         }
         if (all || pins[i].value != level) {
             Board->MSetPin(i + 1, level);
+            ask(i + 1, level, now);
         }
     }
 }
@@ -382,6 +469,72 @@ static bool join_reply(board* Board, const char* args) {
     inputs_active = true;
     chip_lock_t lock;
     jumper_inputs();
+    return true;
+}
+
+static bool answer_reply(board* Board, const char* args) {
+    int number, watch, pin, level, rest, port, bit, start = 0;
+    unsigned long long least;
+    if (sscanf(args, "%i %n", &number, &start) != 1 || number < 1 || number > ANSWERS) {
+        return false;
+    }
+    jumper_answer_t answer;
+    if (strcmp(args + start, "off")) {
+        int end = 0;
+        if (sscanf(args + start, "%i %i %i %llu %i %n", &watch, &pin, &level, &least, &rest, &end) != 5 || !end ||
+            watch < 1 || watch > PINS || pin < 1 || pin > PINS || !port_and_bit(Board, watch, port, bit) ||
+            !port_and_bit(Board, pin, port, bit)) {
+            return false;
+        }
+        for (const char* text = args + start + end;; text++) {
+            char* after;
+            const unsigned long ns = strtoul(text, &after, 10);
+            if (after == text || ns < 1 || ns > 1000000000 || answer.times.size() >= 128) {
+                return false;
+            }
+            answer.times.push_back(ns);
+            text = after;
+            if (!*text) {
+                break;
+            }
+            if (*text != ',') {
+                return false;
+            }
+        }
+        if (answer.times.size() % 2) {
+            return false;
+        }
+        answer.watch = watch;
+        answer.pin = pin;
+        answer.level = level;
+        answer.least = least;
+        answer.rest = rest;
+    }
+    chip_lock_t lock;
+    jumper_answer_t& old = answers[number - 1];
+    if (answer.watch && answer.watch == old.watch && answer.pin == old.pin && answer.rest == old.rest) {
+        old.level = answer.level;
+        old.least = answer.least;
+        old.times = answer.times;  // what it is saying now, it finishes
+        return true;
+    }
+    if (old.watch) {
+        drives[old.pin - 1] = 'z';
+    }
+    old = answer;
+    answering = false;
+    for (const jumper_answer_t& other : answers) {
+        answering |= other.watch != 0;
+    }
+    if (answer.watch) {
+        drives[answer.pin - 1] = answer.rest ? '1' : '0';
+        inputs_active = true;
+        jumper_active = true;
+    }
+    jumper_inputs();
+    if (answer.watch) {
+        ask(answer.watch, Board->MGetPinsValues()[answer.watch - 1].value, chip_now());
+    }
     return true;
 }
 
@@ -593,6 +746,9 @@ bool jumper_command(const char* command, std::string& reply) {
     }
     if (!strncmp(command, "drive ", 6)) {
         return drive_reply(Board, command + 6);
+    }
+    if (!strncmp(command, "answer ", 7)) {
+        return answer_reply(Board, command + 7);
     }
     if (!strncmp(command, "join ", 5)) {
         return join_reply(Board, command + 5);

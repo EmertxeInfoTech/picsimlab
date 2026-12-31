@@ -392,6 +392,9 @@ void cboard_Arduino_Uno::Run_CPU(void) {
                 Oscilloscope.SetSample();
             if (use_spare)
                 SpareParts.Process();
+            if (jumper_avr_cycles >= jumper_avr_answer_due) {
+                jumper_avr_answer();
+            }
             if (jumper_avr_dirty) {
                 jumper_avr_dirty = false;
                 jumper_inputs();

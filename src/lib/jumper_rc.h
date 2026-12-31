@@ -37,6 +37,11 @@
 //   jumper trace read           trace t=<ns now> base=<ns> lost=<count> <changes>, as in jumper_trace.h
 //   jumper lcd <part>           lcd on=<0|1> cursor=<place 0-31, or -1> blink=<0|1> <32 characters> <5 columns of dots for
 //                               each>, both in hexadecimal; the lowest bit of a column is at the top
+//   jumper answer <1-8> <pin that asks> <pin that answers> <level> <ns> <level at rest> <ns>,<ns>...
+//                               a sensor: once the first pin has been at the level for this long and leaves it, the
+//                               other one still rests for the first of the times, and then changes after each of them.
+//                               An even count, so that it ends at rest. Both can be the same pin.
+//   jumper answer <1-8> off     takes the sensor away
 //   jumper wave <pin>           wave <pin> edges=<count> period=<ns> high=<ns>; the first call starts measuring
 //   jumper uart read <1-3>      uart <n> lost=<count> <hex bytes the program has sent>
 //   jumper uart write <1-3> <hex bytes for the program>
@@ -76,6 +81,8 @@ void jumper_inputs(void);
 // For the ATmega328P. The caller holds jumper_parts_lock.
 void jumper_avr_edges(const picpin* pins);                    // some pin has changed, while jumper_active is true
 void jumper_avr_sample(const picpin* pins, uint64_t inc_ns);  // call this at equal times
+extern uint64_t jumper_avr_answer_due;                         // in clock cycles
+void jumper_avr_answer(void);                                  // call this then
 int jumper_avr_receive(void);                                 // a byte that has just arrived for the program, or -1
 
 #endif  // JUMPER_RC_H
