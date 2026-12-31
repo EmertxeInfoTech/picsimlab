@@ -1,3 +1,86 @@
+diff --git a/hw/block/m25p80.c b/hw/block/m25p80.c
+index 6815553..d44cb0f 100644
+--- a/hw/block/m25p80.c
++++ b/hw/block/m25p80.c
+@@ -416,6 +416,7 @@ typedef enum {
+      * Spansion: 0x35 - read control register
+      */
+     RDCR_EQIO = 0x35,
++    WRSR2 = 0x31, /* GigaDevice, Winbond: write status register 2 */
+     RSTQIO = 0xf5,
+ 
+     RNVCR = 0xB5,
+@@ -790,6 +791,13 @@ static void complete_collecting_data(Flash *s)
+         case MAN_SPANSION:
+             s->quad_enable = !!(s->data[1] & 0x02);
+             break;
++        case MAN_WINBOND:
++        case MAN_GIGADEVICE:
++            /* The second byte, if there is one, is status register 2 */
++            if (s->len > 1) {
++                s->quad_enable = extract32(s->data[1], 1, 1);
++            }
++            break;
+         case MAN_ISSI:
+             s->quad_enable = extract32(s->data[0], 6, 1);
+             break;
+@@ -807,6 +815,10 @@ static void complete_collecting_data(Flash *s)
+             s->write_enable = false;
+         }
+         break;
++    case WRSR2:
++        s->quad_enable = extract32(s->data[0], 1, 1);
++        s->write_enable = false;
++        break;
+     case BRWR:
+     case EXTEND_ADDR_WRITE:
+         s->ear = s->data[0];
+@@ -1068,8 +1080,11 @@ static void decode_qio_read_cmd(Flash *s)
+     s->needed_bytes = get_addr_length(s);
+     /* Dummy cycles modeled with bytes writes instead of bits */
+     switch (get_man(s)) {
+-    case MAN_WINBOND:
+     case MAN_GIGADEVICE:
++        /* As for dual I/O: the ESP32's controller doesn't send the dummy cycles */
++        s->needed_bytes += GIGADEVICE_CONTINUOUS_READ_MODE_CMD_LEN;
++        break;
++    case MAN_WINBOND:
+         s->needed_bytes += WINBOND_CONTINUOUS_READ_MODE_CMD_LEN;
+         s->needed_bytes += 4;
+         break;
+@@ -1257,6 +1272,8 @@ static void decode_new_cmd(Flash *s, uint32_t value)
+             s->state = STATE_COLLECTING_DATA;
+             break;
+         case MAN_MACRONIX:
++        case MAN_WINBOND:
++        case MAN_GIGADEVICE:
+             s->needed_bytes = 2;
+             s->state = STATE_COLLECTING_VAR_LEN_DATA;
+             break;
+@@ -1267,6 +1284,14 @@ static void decode_new_cmd(Flash *s, uint32_t value)
+         s->pos = 0;
+         break;
+ 
++    case WRSR2:
++        if (s->write_enable && (get_man(s) == MAN_WINBOND || get_man(s) == MAN_GIGADEVICE)) {
++            s->needed_bytes = 1;
++            s->pos = 0;
++            s->state = STATE_COLLECTING_DATA;
++        }
++        break;
++
+     case WRDI:
+         s->write_enable = false;
+         if (get_man(s) == MAN_SST) {
+@@ -1429,6 +1454,8 @@ static void decode_new_cmd(Flash *s, uint32_t value)
+     case RDCR_EQIO:
+         switch (get_man(s)) {
+         case MAN_SPANSION:
++        case MAN_WINBOND:
++        case MAN_GIGADEVICE:
+             s->data[0] = (!!s->quad_enable) << 1;
+             s->pos = 0;
+             s->len = 1;
 diff --git a/hw/char/esp32_uart.c b/hw/char/esp32_uart.c
 index 3f0fcaa..1e1bf15 100644
 --- a/hw/char/esp32_uart.c
@@ -163,7 +246,7 @@ index 544753d..bad8611 100644
      qdev_init_gpio_in_named(DEVICE(s), set_gpio, ESP32_GPIOS_IN, 40);
      s->gpio_in = 0x1;
 diff --git a/hw/misc/esp32_ledc.c b/hw/misc/esp32_ledc.c
-index 773d44e..6deb6af 100644
+index 773d44e..8049f5f 100644
 --- a/hw/misc/esp32_ledc.c
 +++ b/hw/misc/esp32_ledc.c
 @@ -50,7 +50,7 @@ static uint32_t esp32_ledc_get_percent(Esp32LEDCState *s, uint32_t value, int  c
@@ -175,6 +258,15 @@ index 773d44e..6deb6af 100644
      }
      else{
          s->duty[channel] = 0;
+@@ -97,6 +97,8 @@ static void esp32_ledc_write(void *opaque, hwaddr addr,
+             }
+             
+             s->freq[chn] = freq / ((div / 256.0) * (1 << duty_res));
++            /* freq is a whole number, which is 2% off at 50 Hz */
++            s->period_ns[chn] = (div / 256.0) * (1 << duty_res) * 1e9 / freq + 0.5;
+         }
+         
+         }break;
 diff --git a/hw/misc/esp32_sens.c b/hw/misc/esp32_sens.c
 index 823b851..493a119 100644
 --- a/hw/misc/esp32_sens.c
@@ -194,8 +286,21 @@ index 823b851..493a119 100644
       }
      break;
      }
+diff --git a/hw/ssi/esp32_spi.c b/hw/ssi/esp32_spi.c
+index 9baec67..c3b772c 100644
+--- a/hw/ssi/esp32_spi.c
++++ b/hw/ssi/esp32_spi.c
+@@ -290,7 +290,7 @@ static void esp32_spi_do_command(Esp32SpiState* s, uint32_t cmd_reg)
+     case R_SPI_CMD_WRSR_MASK:
+         t.cmd = CMD_WRSR;
+         t.data = &s->status_reg;
+-        t.data_tx_bytes = 1;
++        t.data_tx_bytes = s->ctrl_reg & BIT(22) ? 2 : 1; /* WRSR_2B */
+         break;
+ 
+     case R_SPI_CMD_PP_MASK:
 diff --git a/hw/xtensa/esp32_picsimlab.c b/hw/xtensa/esp32_picsimlab.c
-index f512c73..801bb67 100644
+index f512c73..493699c 100644
 --- a/hw/xtensa/esp32_picsimlab.c
 +++ b/hw/xtensa/esp32_picsimlab.c
 @@ -110,6 +110,8 @@ typedef struct {
@@ -207,7 +312,7 @@ index f512c73..801bb67 100644
  //prototypes
  void qemu_picsimlab_register_callbacks(void * arg);
  void qemu_picsimlab_set_apin(int chn,int value);
-@@ -129,6 +131,42 @@ void qemu_picsimlab_uart_receive(const int id, const uint8_t *buf, int size);
+@@ -129,9 +131,51 @@ void qemu_picsimlab_uart_receive(const int id, const uint8_t *buf, int size);
  #define QEMU_INTERNAL_UART0_BAUD 7
  #define QEMU_INTERNAL_UART1_BAUD 8
  #define QEMU_INTERNAL_UART2_BAUD 9
@@ -247,10 +352,19 @@ index f512c73..801bb67 100644
 +    rtcio[0xA8 / 4] = down; /* GPIO12 */
 +    rtcio[0xAC / 4] = up;   /* GPIO14 */
 +}
++
++extern uint32_t cpu_clock_steady;
  
  uint32_t *qemu_picsimlab_get_internals(int cfg) {
    switch (cfg) {
-@@ -165,6 +203,16 @@ uint32_t *qemu_picsimlab_get_internals(int cfg) {
++  case 0x54: // set it while a sensor sends short pulses
++    return &cpu_clock_steady;
++  case 0x55: // the exact periods of the PWM timers, 64 bits each
++    return (uint32_t *)global_s->ledc.period_ns;
+   case QEMU_INTERNAL_STRAP:
+     return &global_s->gpio.strap_mode;
+     break;
+@@ -165,6 +209,16 @@ uint32_t *qemu_picsimlab_get_internals(int cfg) {
      return &global_s->uart[2].baud_rate;
      break;
  
@@ -267,7 +381,7 @@ index f512c73..801bb67 100644
    default:
      printf("Invalid internal request\n"); 
      break; 
-@@ -364,6 +412,8 @@ static void esp32_soc_reset(DeviceState *dev)
+@@ -364,6 +418,8 @@ static void esp32_soc_reset(DeviceState *dev)
          device_cold_reset(DEVICE(&s->sha));
          device_cold_reset(DEVICE(&s->rsa));
          device_cold_reset(DEVICE(&s->gpio));
@@ -276,7 +390,7 @@ index f512c73..801bb67 100644
          for (int i = 0; i < ESP32_UART_COUNT; ++i) {
              device_cold_reset(DEVICE(&s->uart[i]));
          }
-@@ -732,6 +782,9 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+@@ -732,6 +788,9 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
      memory_region_add_subregion_overlap(sys_mem, esp32_memmap[ESP32_MEMREGION_FRAMEBUF].base, &s->rgb.vram, 0);
  
      esp32_soc_add_unimp_device(sys_mem, "esp32.rtcio", DR_REG_RTCIO_BASE, 0x400,0);
@@ -286,7 +400,7 @@ index f512c73..801bb67 100644
      esp32_soc_add_unimp_device(sys_mem, "esp32.hinf", DR_REG_HINF_BASE, 0x1000,0);
      esp32_soc_add_unimp_device(sys_mem, "esp32.slc", DR_REG_SLC_BASE, 0x1000,0);
      esp32_soc_add_unimp_device(sys_mem, "esp32.slchost", DR_REG_SLCHOST_BASE, 0x1000,0);
-@@ -808,7 +861,7 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+@@ -808,7 +867,7 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
        pout_irq = qemu_allocate_irqs (pout_irq_handler, NULL, pinmap[0]+1);
        for(int pin = 1; pin < (pinmap[0]+1); pin++){
          if(pinmap[pin] >= 0 ){
@@ -314,6 +428,18 @@ index e1b8a86..1551dc9 100644
      qemu_irq gpios_sync[1];
  } Esp32GpioState;
  
+diff --git a/include/hw/misc/esp32_ledc.h b/include/hw/misc/esp32_ledc.h
+index 7a41ce8..1ebe062 100644
+--- a/include/hw/misc/esp32_ledc.h
++++ b/include/hw/misc/esp32_ledc.h
+@@ -17,6 +17,7 @@ typedef struct Esp32LEDCState {
+     uint32_t conf_reg;
+     uint32_t duty_res[ESP32_LEDC_TIMER_CNT];
+     uint32_t freq[ESP32_LEDC_TIMER_CNT];
++    uint64_t period_ns[ESP32_LEDC_TIMER_CNT];
+     uint32_t timer_conf_reg[ESP32_LEDC_TIMER_CNT];
+     uint32_t channel_conf0_reg[ESP32_LEDC_CHANNEL_CNT];
+     float duty[ESP32_LEDC_CHANNEL_CNT];
 diff --git a/include/hw/misc/esp32_sens.h b/include/hw/misc/esp32_sens.h
 index a2f7ed5..0e57b7f 100644
 --- a/include/hw/misc/esp32_sens.h
@@ -339,3 +465,62 @@ index a9c4f28..3d2ba07 100644
    all_languages += ['objc']
    objc = meson.get_compiler('objc')
  endif
+diff --git a/softmmu/cpu-timers.c b/softmmu/cpu-timers.c
+index 117408c..51202f6 100644
+--- a/softmmu/cpu-timers.c
++++ b/softmmu/cpu-timers.c
+@@ -87,11 +87,54 @@ int64_t cpu_get_clock_locked(void)
+  * Return the monotonic time elapsed in VM, i.e.,
+  * the time between vm_start and vm_stop
+  */
++/*
++ * While this is set, the clock doesn't count the time that the host took away
++ * from a vCPU between two looks at the clock. A program that measures pulses
++ * of some microseconds would see them too long otherwise.
++ */
++uint32_t cpu_clock_steady;
++
++#define STEADY_STEP_NS 2000      /* about what a program that waits needs from one look to the next */
++#define STEADY_MOST_NS 5000000   /* anything longer isn't a stall */
++
++static int64_t cpu_get_clock_steady(void)
++{
++    static int64_t last; /* one for all, so that it never goes back */
++    bool vcpu = qemu_in_vcpu_thread();
++    bool running = vcpu;
++    CPUState *cpu;
++    int64_t ti;
++
++    CPU_FOREACH(cpu) {
++        running |= !qatomic_read(&cpu->halted);
++    }
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    ti = cpu_get_clock_locked();
++    if (running && timers_state.cpu_ticks_enabled &&
++        ti - last > STEADY_STEP_NS && ti - last < STEADY_MOST_NS) {
++        if (vcpu) {
++            timers_state.cpu_clock_offset -= ti - last - STEADY_STEP_NS;
++        }
++        ti = last + STEADY_STEP_NS;
++    }
++    if (vcpu || !running) {
++        last = ti;
++    }
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                         &timers_state.vm_clock_lock);
++    return ti;
++}
++
+ int64_t cpu_get_clock(void)
+ {
+     int64_t ti;
+     unsigned start;
+ 
++    if (qatomic_read(&cpu_clock_steady)) {
++        return cpu_get_clock_steady();
++    }
++
+     do {
+         start = seqlock_read_begin(&timers_state.vm_clock_seqlock);
+         ti = cpu_get_clock_locked();

@@ -128,6 +128,8 @@ enum i2c_event {
 #define QEMU_INTERNAL_RTCIO 0x50
 #define QEMU_INTERNAL_GPIO_PIN 0x51
 #define QEMU_INTERNAL_GPIO_OUT 0x52  // and the second one after it
+#define QEMU_INTERNAL_LEDC_PERIOD 0x55  // the periods of the ESP32's PWM timers in ns, 64 bits each
+#define QEMU_INTERNAL_STEADY 0x54    // the ESP32's clock doesn't count when the computer holds it up
 #define QEMU_INTERNAL_MEASURED 0x53  // a bit for each channel of the ADC that has been read; from bit 8 on, the second ADC's
 // The STM32's emulator only
 #define QEMU_INTERNAL_TIM1_REGS 0x40  // to 0x43 for TIM4: clock, PSC, ARR, CCR1-4

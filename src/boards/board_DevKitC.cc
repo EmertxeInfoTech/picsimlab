@@ -1167,7 +1167,7 @@ void cboard_DevKitC::PinsExtraConfig(int cfg) {
         } break;
         case QEMU_EXTRA_PIN_LEDC_CFG:
             uint32_t* channel_conf0_reg = qemu_picsimlab_get_internals(QEMU_INTERNAL_LEDC_CHANNEL_CONF);  // 16
-            uint32_t* timer_freq = qemu_picsimlab_get_internals(QEMU_INTERNAL_LEDC_TIMER_FREQ);           // 8
+            const uint64_t* periods = (const uint64_t*)qemu_picsimlab_get_internals(QEMU_INTERNAL_LEDC_PERIOD);  // 8
             float* channel_duty = (float*)qemu_picsimlab_get_internals(QEMU_INTERNAL_LEDC_CHANNEL_DUTY);  // 16
             int channel = (cfg & 0x0F00) >> 8;
             int timern = channel_conf0_reg[channel] & 0x03;
@@ -1175,7 +1175,7 @@ void cboard_DevKitC::PinsExtraConfig(int cfg) {
                 timern += 4;  // use LSTimers
             }
 
-            ledc[channel].period = timer_freq[timern] ? 1000000000ULL / timer_freq[timern] : 0;
+            ledc[channel].period = periods[timern];
             ledc[channel].high = ledc[channel].period * (channel_duty[channel] / 100.0) + 0.5;
             break;
     }

@@ -111,6 +111,7 @@ static void picsimlab_dir_pins(int pin, int dir) {
         pins_changed = true;
     } else if (dir == -1) {  // sync input
         ioupdated = 1;
+        jumper_answers();
         g_board->Run_CPU_ns(GotoNow(true));
         jumper_inputs();
     } else {  // especial pin cfg

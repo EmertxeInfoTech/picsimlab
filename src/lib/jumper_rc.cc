@@ -110,6 +110,7 @@ static uint64_t chip_now(void) {
 }
 
 static void answer_due(void* opaque);
+static bool is_esp32(const board* Board);
 
 static void schedule_answer(jumper_answer_t* answer) {
     if (jumper_avr) {
@@ -131,6 +132,10 @@ static void schedule_answer(jumper_answer_t* answer) {
     if (answer->due) {
         timer_mod_ns(timer, answer->due);
     }
+    if (is_esp32(PICSimLab.GetBoard())) {
+        *qemu_picsimlab_get_internals(QEMU_INTERNAL_STEADY) =
+            std::any_of(answers, answers + ANSWERS, [](const jumper_answer_t& other) { return other.due != 0; });
+    }
 }
 
 // A pin has this level now. The sensors that wait for it may begin to answer.
@@ -148,13 +153,25 @@ static void ask(int pin, int level, uint64_t now) {
 // It is time for the next change of an answer.
 static void answer_due(void* opaque) {
     jumper_answer_t* answer = (jumper_answer_t*)opaque;
-    const uint64_t now = chip_now();
-    if (jumper_answer_step(answer, now)) {
+    const uint64_t at = answer->due;
+    if (jumper_answer_step(answer, chip_now())) {
         drives[answer->pin - 1] = answer->now ? '1' : '0';
         jumper_inputs();
-        jumper_pin_set(answer->pin, PICSimLab.GetBoard()->MGetPinsValues()[answer->pin - 1].value, now);
+        jumper_pin_set(answer->pin, PICSimLab.GetBoard()->MGetPinsValues()[answer->pin - 1].value, at);
     }
     schedule_answer(answer);
+}
+
+void jumper_answers(void) {
+    if (!answering) {
+        return;
+    }
+    const uint64_t now = chip_now();
+    for (jumper_answer_t& answer : answers) {
+        while (answer.due && answer.due <= now) {
+            answer_due(&answer);
+        }
+    }
 }
 
 void jumper_avr_answer(void) {

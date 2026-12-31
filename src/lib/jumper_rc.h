@@ -82,6 +82,10 @@ void jumper_inputs(void);
 // Jumper puts the levels on the inputs, so the board leaves them alone.
 bool jumper_has_inputs(void);
 
+// Call before the program reads a pin. Without a fixed speed the emulator's timers come late by as long as the computer
+// takes to wake up, so sensors that answer with short pulses are brought up to date here. The caller holds the emulator's lock.
+void jumper_answers(void);
+
 // For the ATmega328P. The caller holds jumper_parts_lock.
 void jumper_avr_edges(const picpin* pins);                    // some pin has changed, while jumper_active is true
 void jumper_avr_sample(const picpin* pins, uint64_t inc_ns);  // call this at equal times
