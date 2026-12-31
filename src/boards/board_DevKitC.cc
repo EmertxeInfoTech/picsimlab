@@ -753,6 +753,11 @@ void cboard_DevKitC::BoardOptions(int* argc, char** argv) {
         strcpy(argv[(*argc)++],
                "user,model=esp32_wifi,id="
                "u1,net=192.168.4.0/24");
+        // Jumper chooses a port, where this computer alone finds what the program serves on port 80.
+        const char* web = getenv("JUMPER_WEB");
+        if (web && atoi(web) > 0 && atoi(web) < 65536) {
+            strcat(argv[*argc - 1], (",hostfwd=tcp:127.0.0.1:" + std::to_string(atoi(web)) + "-:80").c_str());
+        }
     }
     if (ConfDisableWdt) {
         strcpy(argv[(*argc)++], "-global");

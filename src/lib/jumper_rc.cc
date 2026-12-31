@@ -887,6 +887,11 @@ bool jumper_command(const char* command, std::string& reply) {
         reply = pins_reply(Board);
         return true;
     }
+    if (!strcmp(command, "wifi") && is_esp32(Board)) {
+        const uint32_t state = *qemu_picsimlab_get_internals(QEMU_INTERNAL_WIFI);
+        reply = format("joined=%llu", state == QEMU_INTERNAL_WIFI_JOINED || state == QEMU_INTERNAL_WIFI_SERVES);
+        return true;
+    }
     if (!strncmp(command, "drive ", 6)) {
         return drive_reply(Board, command + 6);
     }

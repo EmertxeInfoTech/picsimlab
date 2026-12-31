@@ -129,6 +129,9 @@ enum i2c_event {
 #define QEMU_INTERNAL_GPIO_PIN 0x51
 #define QEMU_INTERNAL_GPIO_OUT 0x52  // and the second one after it
 #define QEMU_INTERNAL_LEDC_PERIOD 0x55  // the periods of the ESP32's PWM timers in ns, 64 bits each
+#define QEMU_INTERNAL_WIFI 0x56         // what the ESP32's Wi-Fi does now
+#define QEMU_INTERNAL_WIFI_JOINED 2     // this, or the next if it is an access point itself
+#define QEMU_INTERNAL_WIFI_SERVES 5
 #define QEMU_INTERNAL_STEADY 0x54    // the ESP32's clock doesn't count when the computer holds it up
 #define QEMU_INTERNAL_MEASURED 0x53  // a bit for each channel of the ADC that has been read; from bit 8 on, the second ADC's
 // The STM32's emulator only

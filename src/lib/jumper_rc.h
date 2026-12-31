@@ -34,6 +34,7 @@
 //                               time both are high. The first call for these pins starts measuring. Pin 0 is always high.
 //   jumper trace <pins>         records every change of up to eight pins
 //   jumper trace off            stops that
+//   jumper wifi                 joined=1 if the ESP32's program is on the Wi-Fi
 //   jumper trace read           trace t=<ns now> base=<ns> lost=<count> <changes>, as in jumper_trace.h
 //   jumper lcd <part> [<pin>]   lcd on=<0|1> cursor=<place 0-31, or -1> blink=<0|1> <32 characters> <5 columns of dots for
 //                               each>, both in hexadecimal; the lowest bit of a column is at the top.

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the windowless engine and its STM32 and ESP32 emulators for this Mac, for developing Jumper.
 #   build_headless_mac.sh <output folder> [cache folder]
-# Needs the Xcode command line tools and, from Homebrew: glib pcre2 pkgconf ninja openal-soft libgcrypt pixman gpsim libelf.
+# Needs the Xcode command line tools and, from Homebrew: glib pcre2 pkgconf ninja openal-soft libgcrypt pixman gpsim libelf libslirp.
 # The result uses Homebrew's libraries, so it runs on the Mac that built it. The cache folder keeps the libraries' builds.
 set -euo pipefail
 
@@ -144,8 +144,8 @@ once simavr "$SIMAVR_COMMIT $(shasum "$HERE/simavr.patch" | cut -c1-40)" build_s
 once uCsim "$UCSIM_COMMIT" build_ucsim
 once lxrad_nogui "$NOGUI_COMMIT $(shasum "$HERE/lxrad_nogui-windows.patch" "$HERE/build_headless_mac.sh" | cut -c1-40 | tr '\n' ' ')" build_nogui
 once emulator "$QEMU_COMMIT $(shasum "$HERE/emulator.patch" | cut -c1-40)" build_emulator qemu $QEMU_COMMIT emulator.patch arm libqemu-stm32.dylib
-once emulator-esp32 "$QEMU_ESP32_COMMIT $(shasum "$HERE/emulator-esp32.patch" | cut -c1-40)" \
-    build_emulator qemu-esp32 $QEMU_ESP32_COMMIT emulator-esp32.patch xtensa libqemu-xtensa.dylib --enable-gcrypt
+once emulator-esp32 "$QEMU_ESP32_COMMIT $(shasum "$HERE/emulator-esp32.patch" | cut -c1-40) slirp" \
+    build_emulator qemu-esp32 $QEMU_ESP32_COMMIT emulator-esp32.patch xtensa libqemu-xtensa.dylib --enable-gcrypt --enable-slirp
 
 # The names the engine's sources know the libraries by.
 mkdir -p "$CACHE/include"
