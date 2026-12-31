@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds the windowless engine and its STM32 emulator for this Mac, for developing Jumper.
+# Builds the windowless engine and its STM32 and ESP32 emulators for this Mac, for developing Jumper.
 #   build_headless_mac.sh <output folder> [cache folder]
-# Needs the Xcode command line tools and, from Homebrew: glib pcre2 pkgconf ninja openal-soft gpsim libelf.
+# Needs the Xcode command line tools and, from Homebrew: glib pcre2 pkgconf ninja openal-soft libgcrypt pixman gpsim libelf.
 # The result uses Homebrew's libraries, so it runs on the Mac that built it. The cache folder keeps the libraries' builds.
 set -euo pipefail
 
@@ -20,10 +20,11 @@ PICSIM_COMMIT=3ee791875e15097a2d219c6afe08a8eadc17b673
 SIMAVR_COMMIT=a85ab767b4340f023819b072830b333d2a91cee7
 UCSIM_COMMIT=b6e1bf5b5c79301da3b77d236ba6b9071a42ded1
 QEMU_COMMIT=8cd69e3b15f92ccfb897639f6fe454ebee61f371
+QEMU_ESP32_COMMIT=98f1cbda8c214a151a4687eb21dec9daf7f1d0f1  # of the branch picsimlab-esp32
 
-# fetch <name> <commit>: the source at that commit, in $CACHE/<name>
+# fetch <name> <commit> [repository]: the source at that commit, in $CACHE/<name>
 fetch() {
-    [ -d "$CACHE/$1" ] || git clone -q "$AUTHOR/$1" "$CACHE/$1"
+    [ -d "$CACHE/$1" ] || git clone -q "$AUTHOR/${3:-$1}" "$CACHE/$1"
     git -C "$CACHE/$1" checkout -q -f "$2"
 }
 
@@ -107,39 +108,44 @@ H
         CFLAGS="-O2 -w -D_LX_NOGUI -D_REENTRANT -D_USE_MATH_DEFINES -std=c++17 -include ../include/mac_compat.h -I../include -I$BREW/opt/openal-soft/include -I$BREW/include"
 }
 
+# build_emulator <folder> <commit> <patch> <arm|xtensa> <library> [more settings]
 build_emulator() {
-    fetch qemu $QEMU_COMMIT
-    git -C "$CACHE/qemu" clean -ffdxq
-    patch -s -p1 -d "$CACHE/qemu" < "$HERE/emulator.patch"
+    local name=$1 commit=$2 changes=$3 chip=$4 result=$5
+    shift 5
+    fetch "$name" "$commit" qemu
+    git -C "$CACHE/$name" clean -ffdxq
+    patch -s -p1 -d "$CACHE/$name" < "$HERE/$changes"
     # Libraries that QEMU's build would otherwise fetch, if the Windows build has kept them.
     for library in "$CACHE"/../subprojects/*/; do
-        [ -d "$library" ] && cp -r "${library%/}" "$CACHE/qemu/subprojects/"
+        [ -d "$library" ] && cp -r "${library%/}" "$CACHE/$name/subprojects/"
     done
-    mkdir "$CACHE/qemu/build"
-    cd "$CACHE/qemu/build"
+    mkdir "$CACHE/$name/build"
+    cd "$CACHE/$name/build"
     # Everything off except what the emulated chip needs.
     local disable
     disable=$(../configure --help | sed -nE 's/^  ([a-z][a-z0-9_-]*) .*/--disable-\1/p' | tail -n +2)
     # shellcheck disable=SC2086
-    ../configure --target-list=arm-softmmu $disable \
-        --enable-download --enable-fdt=internal --enable-tcg --enable-system --disable-werror --disable-docs
-    ninja qemu-system-arm
+    ../configure --target-list="$chip-softmmu" $disable \
+        --enable-download --enable-fdt=internal --enable-tcg --enable-system --disable-werror --disable-docs "$@"
+    ninja "qemu-system-$chip"
     # Link the same objects again as a library, without the program's own main().
-    rm -f qemu-system-arm qemu-system-arm-unsigned
-    ninja -v qemu-system-arm > link.log
+    rm -f "qemu-system-$chip" "qemu-system-$chip-unsigned"
+    ninja -v "qemu-system-$chip" > link.log
     local link
-    link=$(grep system_main link.log | grep -v ' -c ' | tail -1 | sed -E 's/^\[[0-9\/]+\] //; s/ && .*//
-        s/qemu-system-arm(-unsigned)?\.p\/system_main\.c\.o//
-        s/-o qemu-system-arm(-unsigned)?/-dynamiclib -o libqemu-stm32.dylib/')
+    link=$(grep -E '(system|softmmu)_main' link.log | grep -v ' -c ' | tail -1 | sed -E 's/^\[[0-9\/]+\] //; s/ && .*//
+        s/qemu-system-'"$chip"'(-unsigned)?\.p\/(system|softmmu)_main\.c\.o//
+        s/-o qemu-system-'"$chip"'(-unsigned)?/-dynamiclib -o '"$result"'/')
     eval "$link"
-    ls -l libqemu-stm32.dylib
+    ls -l "$result"
 }
 
 once picsim "$PICSIM_COMMIT" build_picsim
 once simavr "$SIMAVR_COMMIT $(shasum "$HERE/simavr.patch" | cut -c1-40)" build_simavr
 once uCsim "$UCSIM_COMMIT" build_ucsim
 once lxrad_nogui "$NOGUI_COMMIT $(shasum "$HERE/lxrad_nogui-windows.patch" "$HERE/build_headless_mac.sh" | cut -c1-40 | tr '\n' ' ')" build_nogui
-once emulator "$QEMU_COMMIT $(shasum "$HERE/emulator.patch" | cut -c1-40)" build_emulator
+once emulator "$QEMU_COMMIT $(shasum "$HERE/emulator.patch" | cut -c1-40)" build_emulator qemu $QEMU_COMMIT emulator.patch arm libqemu-stm32.dylib
+once emulator-esp32 "$QEMU_ESP32_COMMIT $(shasum "$HERE/emulator-esp32.patch" | cut -c1-40)" \
+    build_emulator qemu-esp32 $QEMU_ESP32_COMMIT emulator-esp32.patch xtensa libqemu-xtensa.dylib --enable-gcrypt
 
 # The names the engine's sources know the libraries by.
 mkdir -p "$CACHE/include"
@@ -152,8 +158,10 @@ rsync -a --delete --exclude '*.o' "$SOURCE/src" "$SOURCE/VERSION" "$CACHE/engine
 make -s -C "$CACHE/engine/src" -f Makefile.headless_mac -j"$JOBS" PKG=JUMPER DEPS="$CACHE" NOGUI="$CACHE/lxrad_nogui" BREW="$BREW"
 
 rm -rf "${OUT:?}"/*
-mkdir -p "$OUT/lib/qemu"
+mkdir -p "$OUT/lib/qemu/fw"
 cp "$CACHE/engine/src/picsimlab_headless" "$OUT/"
 cp "$CACHE/qemu/build/libqemu-stm32.dylib" "$OUT/lib/qemu/"
+cp "$CACHE/qemu-esp32/build/libqemu-xtensa.dylib" "$OUT/lib/qemu/"
+cp "$CACHE"/qemu-esp32/pc-bios/esp32-v3-rom*.bin "$OUT/lib/qemu/fw/"
 cp -r "$SOURCE/share" "$SOURCE/COPYING" "$OUT/"
 file "$OUT/picsimlab_headless"

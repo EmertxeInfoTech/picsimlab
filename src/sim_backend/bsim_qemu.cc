@@ -116,6 +116,9 @@ static void picsimlab_dir_pins(int pin, int dir) {
     } else {  // especial pin cfg
         g_board->Run_CPU_ns(GotoNow());  // the old settings hold until now
         g_board->PinsExtraConfig(dir);
+        if (g_board->GetProcessorName() == "ESP32") {
+            jumper_inputs();  // it may have turned on a pull resistor
+        }
     }
     // printf("pin[%i]=%s\n", pin, (!dir == PD_IN) ? "PD_IN" : "PD_OUT");
 }
@@ -268,6 +271,16 @@ void bsim_qemu::MSetSimulationRun(int run) {
     }
 }
 
+#ifndef _WIN_
+static void* find_symbol(void* library, const char* name) {
+    return dlsym(library, name);
+}
+#else
+static void* find_symbol(HMODULE library, const char* name) {
+    return (void*)GetProcAddress(library, name);
+}
+#endif
+
 int bsim_qemu::load_qemu_lib(const char* path) {
 #ifndef _WIN_  // LINUX or macOS
     std::string fullpath = PICSimLab.GetLibPath() + "qemu/" + path;
@@ -320,8 +333,17 @@ int bsim_qemu::load_qemu_lib(const char* path) {
     GET_SYMBOL_AND_CHECK(qmp_pmemsave);
     GET_SYMBOL_AND_CHECK(qmp_memsave);
     GET_SYMBOL_AND_CHECK(qmp_cont);
-    GET_SYMBOL_AND_CHECK(bql_lock_impl);
-    GET_SYMBOL_AND_CHECK(bql_unlock);
+    if (find_symbol(handle, "bql_unlock")) {
+        GET_SYMBOL_AND_CHECK(bql_lock_impl);
+        GET_SYMBOL_AND_CHECK(bql_unlock);
+    } else {  // the ESP32's emulator is an older QEMU, which had other names for them
+        *((void**)&bql_lock_impl) = find_symbol(handle, "qemu_mutex_lock_iothread_impl");
+        *((void**)&bql_unlock) = find_symbol(handle, "qemu_mutex_unlock_iothread");
+        if (!bql_lock_impl || !bql_unlock) {
+            printf("PICSimLab Qemu lib Lost symbol: qemu_mutex_lock_iothread_impl\n");
+            return 0;
+        }
+    }
     GET_SYMBOL_AND_CHECK(qemu_picsimlab_register_callbacks);
     GET_SYMBOL_AND_CHECK(qemu_picsimlab_set_pin);
     GET_SYMBOL_AND_CHECK(qemu_picsimlab_set_apin);

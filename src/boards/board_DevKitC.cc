@@ -26,6 +26,7 @@
 // include files
 #include "board_DevKitC.h"
 #include "../lib/oscilloscope.h"
+#include "../lib/jumper_rc.h"
 #include "../lib/picsimlab.h"
 #include "../lib/spareparts.h"
 
@@ -313,6 +314,7 @@ cboard_DevKitC::cboard_DevKitC(void) {
     master_uart[2].rx_pin = 0;
 
     bitbang_pwm_init(&pwm_out, this, 16);
+    LedcReset();
     bitbang_out_init(&rmt_out, this, 8);
 
     PICSimLab.UpdateGUI(MIPS, GT_COMBO, GA_ADD, (void*)"Qemu CPU MIPS");
@@ -350,6 +352,7 @@ void cboard_DevKitC::Reset(void) {
         *strap_mode = 0x0f;  // UART_BOOT(UART0)
     }
 
+    LedcReset();
     MReset(1);
 
     uint32_t baud_rate = *qemu_picsimlab_get_internals(QEMU_INTERNAL_UART0_BAUD);
@@ -586,19 +589,50 @@ void cboard_DevKitC::Draw(void) {
     PICSimLab.CanvasCmd({.cmd = CC_END});
 }
 
+void cboard_DevKitC::LedcReset(void) {
+    memset(ledc_channels, -1, sizeof(ledc_channels));
+    memset(ledc, 0, sizeof(ledc));
+}
+
+// The chip's PWM, to the microsecond. A new pulse length waits for the next pulse, as in the chip.
+void cboard_DevKitC::LedcStep(uint64_t now) {
+    for (int io = 0; io < 34; io++) {
+        if (ledc_channels[io] < 0) {
+            continue;
+        }
+        auto& channel = ledc[(int)ledc_channels[io]];
+        if (!channel.period) {
+            continue;
+        }
+        const uint64_t pulse = now / channel.period;
+        if (pulse != channel.pulse) {
+            channel.pulse = pulse;
+            channel.now_high = channel.high;
+        }
+        picpin& pin = pins[io2pin(io) - 1];
+        const unsigned char level = now % channel.period < channel.now_high;
+        if (pin.value != level || pin.dir != PD_OUT) {
+            pin.dir = PD_OUT;
+            pin.value = level;
+            ioupdated = 1;
+        }
+    }
+}
+
 void cboard_DevKitC::Run_CPU_ns(uint64_t time) {
     static unsigned char pi = 0;
     static unsigned int alm[64];
+    static unsigned int samples[64];  // the pins don't all get the same number
     static const int pinc = MGetPinCount();
 
-    const float RNSTEP = 200.0 * pinc * inc_ns / TTIMEOUT;
-
-    MSetPin(IO0, p_BOOT);
+    if (!jumper_has_inputs())
+        MSetPin(IO0, p_BOOT);
 
     for (uint64_t c = 0; c < time; c += inc_ns) {
         if (ns_count < inc_ns) {
             // reset pins mean value
             memset(alm, 0, 64 * sizeof(unsigned int));
+            memset(samples, 0, 64 * sizeof(unsigned int));
 
             // Spare parts window pre
             // process
@@ -629,6 +663,7 @@ void cboard_DevKitC::Run_CPU_ns(uint64_t time) {
             // verify if a breakpoint is
             // reached if not run one
             // instruction
+            LedcStep(timer.last - time + c);
             MStep();
             InstCounterInc();
             // Oscilloscope window process
@@ -637,10 +672,13 @@ void cboard_DevKitC::Run_CPU_ns(uint64_t time) {
             // Spare parts window process
             if (use_spare)
                 SpareParts.Process();
+            if (jumper_active)
+                jumper_step(pins, inc_ns, timer.last - time + c);
 
             //  increment mean value counter
             //  if pin is high
             alm[pi] += pins[pi].value;
+            samples[pi]++;
             pi++;
             if (pi == pinc)
                 pi = 0;
@@ -661,7 +699,7 @@ void cboard_DevKitC::Run_CPU_ns(uint64_t time) {
             ns_count -= TTIMEOUT;
             //  calculate mean value
             for (pi = 0; pi < MGetPinCount(); pi++) {
-                pins[pi].oavalue = (int)((alm[pi] * RNSTEP) + 55);
+                pins[pi].oavalue = (samples[pi] ? (int)(alm[pi] * 200 / samples[pi]) : 0) + 55;
             }
             // Spare parts window pre post
             // process
@@ -921,6 +959,8 @@ void cboard_DevKitC::PinsExtraConfig(int cfg) {
 
             int function = gpio_out_sel[cfg & 0xff] & 0x1FF;
             int gpio = cfg & 0xff;
+            if (gpio < 40)
+                ledc_channels[gpio] = function >= 71 && function <= 86 ? function - 71 : -1;
             // printf("sel out   %3i =
             // %3i\n", gpio, function);
 
@@ -1010,8 +1050,7 @@ void cboard_DevKitC::PinsExtraConfig(int cfg) {
                 case 85:  // ledc_ls_sig_out6
                 case 86:  // ledc_ls_sig_out7
                     // printf("LEDC channel %i in GPIO %i\n",function - 71, gpio);
-                    bitbang_pwm_set_pin(&pwm_out, function - 71, io2pin(gpio));
-                    bitbang_pwm_set_enable(&pwm_out, function - 71, 1);
+                    // LedcStep makes the pulses
                     break;
                 case 87:  // rmt_sig_out0
                     // case 88:  // rmt_sig_out1  //FIXME only channel 0 enabled
@@ -1136,9 +1175,8 @@ void cboard_DevKitC::PinsExtraConfig(int cfg) {
                 timern += 4;  // use LSTimers
             }
 
-            bitbang_pwm_set_freq(&pwm_out, channel, timer_freq[timern]);
-            // bitbang_pwm_set_duty(&pwm_out, channel, cfg & 0xFF);
-            bitbang_pwm_set_duty_f(&pwm_out, channel, channel_duty[channel]);
+            ledc[channel].period = timer_freq[timern] ? 1000000000ULL / timer_freq[timern] : 0;
+            ledc[channel].high = ledc[channel].period * (channel_duty[channel] / 100.0) + 0.5;
             break;
     }
 }
@@ -1343,7 +1381,7 @@ void cboard_DevKitC::MSetAPin(unsigned int pin, float value) {
             if (value < 0)
                 value = 0;
 
-            unsigned short svalue = (unsigned short)(4096 * value / 3.3);
+            unsigned short svalue = (unsigned short)(4096 * value / 3.3 > 4095 ? 4095 : 4096 * value / 3.3);
 
             pins[pin - 1].ptype = PT_ANALOG;
 

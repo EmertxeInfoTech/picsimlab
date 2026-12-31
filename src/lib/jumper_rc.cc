@@ -342,6 +342,62 @@ static uint32_t read_register(uint32_t address) {
     return value;
 }
 
+// The pads of the ESP32 whose pull resistors are in its RTC_IO registers. The others have theirs in the IO_MUX.
+static const struct esp32_pad_t {
+    int io;
+    int address;
+    uint32_t up, down;
+    int channel;  // of the ADC
+} ESP32_PADS[] = {
+    {36, 0x7C, 0, 0, 0},        {39, 0x7C, 0, 0, 3},
+    {34, 0x80, 0, 0, 6},        {35, 0x80, 0, 0, 7},
+    {25, 0x84, 1u << 27, 1u << 28, 16}, {26, 0x88, 1u << 27, 1u << 28, 17},
+    {33, 0x8C, 1u << 27, 1u << 28, 5}, {32, 0x8C, 1u << 22, 1u << 23, 4},
+    {4, 0x94, 1u << 27, 1u << 28, 8},  {0, 0x98, 1u << 27, 1u << 28, 9},
+    {2, 0x9C, 1u << 27, 1u << 28, 10},  {15, 0xA0, 1u << 27, 1u << 28, 11},
+    {13, 0xA4, 1u << 27, 1u << 28, 12}, {12, 0xA8, 1u << 27, 1u << 28, 13},
+    {14, 0xAC, 1u << 27, 1u << 28, 14}, {27, 0xB0, 1u << 27, 1u << 28, 15},
+};
+
+static bool is_esp32(const board* Board) {
+    static const board* known = NULL;
+    static bool answer = false;
+    if (Board != known) {
+        known = Board;
+        answer = const_cast<board*>(Board)->GetProcessorName() == "ESP32";
+    }
+    return answer;
+}
+
+// The IO number of a pin of the ESP32's board, or -1. Its flash memory is on IO6 to IO11.
+static int esp32_io(int pin) {
+    static signed char ios[PINS];
+    static bool named = false;
+    if (!named) {
+        for (int i = 0; i < PINS; i++) {
+            int io;
+            const bool usable = sscanf(PICSimLab.GetBoard()->MGetPinName(i + 1).c_str(), "IO%i", &io) == 1 && (io < 6 || io > 11);
+            ios[i] = usable ? io : -1;
+        }
+        named = true;
+    }
+    return ios[pin - 1];
+}
+
+// The pull resistor of a pin of the ESP32: u, d, f for neither, or a if it is measured.
+static char esp32_pull(int io) {
+    const uint32_t* pads = qemu_picsimlab_get_internals(QEMU_INTERNAL_RTCIO);
+    for (const esp32_pad_t& pad : ESP32_PADS) {
+        if (pad.io == io) {
+            const uint32_t value = pads[pad.address / 4];
+            const bool measured = *qemu_picsimlab_get_internals(QEMU_INTERNAL_MEASURED) >> pad.channel & 1;
+            return value & pad.up ? 'u' : value & pad.down ? 'd' : measured ? 'a' : 'f';
+        }
+    }
+    const uint32_t value = qemu_picsimlab_get_internals(QEMU_INTERNAL_IOMUX_GPIOS)[io];
+    return value & (1 << 8) ? 'u' : value & (1 << 7) ? 'd' : 'f';
+}
+
 struct port_t {
     uint32_t cr[2];
     uint32_t odr;
@@ -364,12 +420,61 @@ static bool port_and_bit(board* Board, int pin, int& port, int& bit) {
     if (jumper_avr) {
         return jumper_avr_usable(pin);
     }
+    if (is_esp32(Board)) {
+        return esp32_io(pin) >= 0;
+    }
     char letter;
     if (sscanf(Board->MGetPinName(pin).c_str(), "P%c%i", &letter, &bit) != 2 || letter < 'A' || letter > 'C') {
         return false;
     }
     port = letter - 'A';
     return bit >= 0 && bit <= 15;
+}
+
+// The same as jumper_inputs, for the ESP32.
+static void esp32_inputs(board* Board) {
+    const picpin* pins = Board->MGetPinsValues();
+    const uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    const bool all = inputs_unknown.exchange(false);
+    const uint32_t* modes = qemu_picsimlab_get_internals(QEMU_INTERNAL_GPIO_PIN);
+    const uint32_t* outputs = qemu_picsimlab_get_internals(QEMU_INTERNAL_GPIO_OUT);
+    const bsim_qemu* chip = dynamic_cast<bsim_qemu*>(Board);
+    char pulls[PINS];
+    jumper_net_t levels[PINS + 1];
+    for (int i = 0; i < PINS; i++) {
+        const int io = esp32_io(i + 1);
+        if (io < 0) {
+            continue;
+        }
+        const bool open_drain = modes[io] & 4;
+        pulls[i] = '-';
+        // An open-drain output that is high lets go of its wire, so it reads what else is on it.
+        if (pins[i].dir != PD_OUT || (open_drain && (outputs[io / 32] >> io % 32 & 1) && (nets[i] || drives[i] == '0' || drives[i] == '1'))) {
+            pulls[i] = esp32_pull(io);
+        }
+        if (nets[i]) {
+            jumper_net_add(&levels[(int)nets[i]], drives[i] ? drives[i].load() : 'z', pulls[i], open_drain, pins[i].value);
+        }
+    }
+    for (int i = 0; i < PINS; i++) {
+        if (esp32_io(i + 1) < 0 || pulls[i] == '-' || chip->OnI2C(i + 1)) {
+            continue;
+        }
+        const char pull = pulls[i] == 'a' ? 'f' : pulls[i];
+        const int level = drives[i] == 'p' ? pins[i].value : nets[i] ? jumper_net_level(&levels[(int)nets[i]], now)
+                                  : jumper_input_level(drives[i] ? drives[i].load() : 'z', pull, now);
+        if (all) {
+            qemu_picsimlab_set_pin(i + 1, level);
+        }
+        if (pins[i].value != level) {
+            Board->MSetPin(i + 1, level);
+            ask(i + 1, level, now);
+        }
+    }
+}
+
+bool jumper_has_inputs(void) {
+    return inputs_active;
 }
 
 void jumper_inputs(void) {
@@ -381,6 +486,10 @@ void jumper_inputs(void) {
         return;
     }
     board* Board = PICSimLab.GetBoard();
+    if (is_esp32(Board)) {
+        esp32_inputs(Board);
+        return;
+    }
     static signed char ports[PINS], bits[PINS];
     static bool named = false;
     if (!named) {
@@ -655,7 +764,8 @@ static std::string pins_reply(board* Board) {
     port_t ports[3];
     std::unique_ptr<chip_lock_t> hold(new chip_lock_t);
     jumper_inputs();
-    if (!jumper_avr) {
+    const bool esp32 = is_esp32(Board);
+    if (!jumper_avr && !esp32) {
         for (int i = 0; i < 3; i++) {
             const uint32_t base = 0x40010800 + i * 0x400;  // GPIOA, GPIOB, GPIOC
             ports[i] = {{read_register(base), read_register(base + 4)}, read_register(base + 0xC)};
@@ -670,7 +780,10 @@ static std::string pins_reply(board* Board) {
         const bool out = p.dir == PD_OUT || on_i2c(Board, pin);
         const int mean = (int)p.oavalue - 55;
         reply += format(out ? " %llu:O:%llu:%llu:" : " %llu:I:%llu:%llu:", pin, p.value != 0, mean < 0 ? 0 : mean);
-        reply += out ? '-' : jumper_avr ? jumper_avr_pull(pin) : pull_of(Board, pin, ports);
+        reply += out ? '-'
+                 : jumper_avr ? jumper_avr_pull(pin)
+                 : esp32 ? (esp32_io(pin) < 0 ? '-' : esp32_pull(esp32_io(pin)))
+                 : pull_of(Board, pin, ports);
     }
     return reply;
 }
@@ -748,9 +861,9 @@ bool jumper_command(const char* command, std::string& reply) {
         return true;
     }
 
-    // Everything else needs a running STM32 or ATmega328P.
+    // Everything else needs a running STM32, ESP32 or ATmega328P.
     board* Board = PICSimLab.GetBoard();
-    if (!Board || (!jumper_avr && (Board->GetProcessorName().compare(0, 5, "stm32") || !qemu_clock_get_ns))) {
+    if (!Board || (!jumper_avr && ((Board->GetProcessorName().compare(0, 5, "stm32") && !is_esp32(Board)) || !qemu_clock_get_ns))) {
         return false;
     }
     if (!strcmp(command, "pins")) {

@@ -39,6 +39,14 @@ private:
     int ConfEnableWifi;
     int ConfDisableWdt;
     int ConfEnableEthernet;
+    signed char ledc_channels[40];  // the PWM channel that each IO follows, or -1
+    struct {
+        uint64_t period, high;  // in ns
+        uint64_t now_high;      // of the pulse that is being made
+        uint64_t pulse;         // which one that is
+    } ledc[16];
+    void LedcReset(void);
+    void LedcStep(uint64_t now);
 
 protected:
     void BoardOptions(int* argc, char** argv) override;
