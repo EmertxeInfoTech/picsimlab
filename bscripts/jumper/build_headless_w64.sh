@@ -15,6 +15,8 @@ DEV_URL=https://github.com/lcgamboa/picsimlab/releases/download/v0.9.3/$DEV_ZIP
 DEV_SHA256=9a3563ac766fccdfad1b8fc5e8d2d6cf863d6ea091663ac968a0c5311e101a25
 NOGUI_URL=https://github.com/lcgamboa/lxrad_nogui
 NOGUI_COMMIT=4d4652f
+SIMAVR_URL=https://github.com/lcgamboa/simavr
+SIMAVR_COMMIT=a85ab767b4340f023819b072830b333d2a91cee7
 
 [ -f "$CACHE/$DEV_ZIP" ] || curl -fsSL -o "$CACHE/$DEV_ZIP" "$DEV_URL"
 echo "$DEV_SHA256  $CACHE/$DEV_ZIP" | sha256sum -c -
@@ -29,10 +31,17 @@ git -C "$WORK/nogui" apply "$SOURCE/bscripts/jumper/lxrad_nogui-windows.patch"
 make -s -C "$WORK/nogui/lib" -j"$(nproc)" liblxrad_NOGUI.a CC=x86_64-w64-mingw32-g++-posix AR=x86_64-w64-mingw32-ar \
     CFLAGS="-O2 -D_LX_NOGUI -D_REENTRANT -D_WIN_ -D_USE_MATH_DEFINES -include ../include/win_compat.h -std=c++17 -I$WORK/deps/dev_w64/include"
 
+# The author's library has simavr without our fix to its timers. This file goes before the one in the library, which is
+# possible because the fix doesn't change the size of anything that the others use.
+git clone -q "$SIMAVR_URL" "$WORK/simavr"
+git -C "$WORK/simavr" checkout -q "$SIMAVR_COMMIT"
+git -C "$WORK/simavr" apply "$SOURCE/bscripts/jumper/simavr.patch"
+x86_64-w64-mingw32-gcc-posix -O2 -std=gnu99 -I"$WORK/simavr/simavr/sim" -c "$WORK/simavr/simavr/sim/avr_timer.c" -o "$WORK/avr_timer.o"
+
 # Build in a copy, so object files never land in the source tree.
 mkdir "$WORK/engine"
 cp -r "$SOURCE/src" "$SOURCE/VERSION" "$WORK/engine/"
-make -C "$WORK/engine/src" -f Makefile.headless_w64 -j"$(nproc)" PKG=JUMPER DEPS="$WORK/deps" NOGUI="$WORK/nogui"
+make -C "$WORK/engine/src" -f Makefile.headless_w64 -j"$(nproc)" PKG=JUMPER DEPS="$WORK/deps" NOGUI="$WORK/nogui" SIMAVR_TIMER="$WORK/avr_timer.o"
 
 rm -rf "${OUT:?}"/*
 cp "$WORK/engine/src/picsimlab_headless.exe" "$OUT/"

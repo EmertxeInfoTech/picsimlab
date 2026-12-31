@@ -41,7 +41,7 @@
 //   jumper uart read <1-3>      uart <n> lost=<count> <hex bytes the program has sent>
 //   jumper uart write <1-3> <hex bytes for the program>
 //
-// Only for STM32 boards run by qemu.
+// Only for STM32 boards run by qemu, and for the ATmega328P run by simavr, which has one UART.
 
 #ifndef JUMPER_RC_H
 #define JUMPER_RC_H
@@ -72,5 +72,10 @@ void jumper_pin_set(int pin, int level, uint64_t now_ns);
 // Puts on every input what it should read now. The emulator calls this before the program reads a port and after it
 // has set one up. The caller holds the emulator's lock.
 void jumper_inputs(void);
+
+// For the ATmega328P. The caller holds jumper_parts_lock.
+void jumper_avr_edges(const picpin* pins);                    // some pin has changed, while jumper_active is true
+void jumper_avr_sample(const picpin* pins, uint64_t inc_ns);  // call this at equal times
+int jumper_avr_receive(void);                                 // a byte that has just arrived for the program, or -1
 
 #endif  // JUMPER_RC_H

@@ -43,7 +43,11 @@ once() {
 }
 
 build_picsim() { fetch picsim $PICSIM_COMMIT && make -C "$CACHE/picsim/src" -j"$JOBS"; }
-build_simavr() { fetch simavr $SIMAVR_COMMIT && make -C "$CACHE/simavr" -j"$JOBS" build-simavr RELEASE=1; }
+build_simavr() {
+    fetch simavr $SIMAVR_COMMIT
+    git -C "$CACHE/simavr" apply "$HERE/simavr.patch"
+    make -C "$CACHE/simavr" -j"$JOBS" build-simavr RELEASE=1
+}
 build_ucsim() {
     fetch uCsim_picsimlab $UCSIM_COMMIT
     cd "$CACHE/uCsim_picsimlab"
@@ -132,7 +136,7 @@ build_emulator() {
 }
 
 once picsim "$PICSIM_COMMIT" build_picsim
-once simavr "$SIMAVR_COMMIT" build_simavr
+once simavr "$SIMAVR_COMMIT $(shasum "$HERE/simavr.patch" | cut -c1-40)" build_simavr
 once uCsim "$UCSIM_COMMIT" build_ucsim
 once lxrad_nogui "$NOGUI_COMMIT $(shasum "$HERE/lxrad_nogui-windows.patch" "$HERE/build_headless_mac.sh" | cut -c1-40 | tr '\n' ' ')" build_nogui
 once emulator "$QEMU_COMMIT $(shasum "$HERE/emulator.patch" | cut -c1-40)" build_emulator

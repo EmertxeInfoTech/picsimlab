@@ -27,6 +27,7 @@
 #define BOARD_AVR_H
 
 #include "../lib/board.h"
+#include "bsim_jumper_avr.h"
 
 #include "../devices/bitbang_uart.h"
 #include "../devices/mplabxd.h"
@@ -110,15 +111,22 @@ public:
 
     static void out_hook(struct avr_irq_t* irq, uint32_t value, void* param) {
         picpin* p = (picpin*)param;
-        p->value = value;
+        p->value = value & 1;
         ioupdated = 1;
+        jumper_avr_dirty = true;
     }
 
     static void ddr_hook(struct avr_irq_t* irq, uint32_t value, void* param) {
         picpin* p = (picpin*)param;
         p->dir = !(value & (1 << p->pord));
         ioupdated = 1;
+        jumper_avr_dirty = true;
     }
+
+    static void port_hook(struct avr_irq_t* irq, uint32_t value, void* param) { jumper_avr_dirty = true; }
+
+    // A byte has arrived for the program on UART 0.
+    void JumperReceive(unsigned char value);
 
     void SerialSend(bitbang_uart_t* _bb_uart, const unsigned char value);
 

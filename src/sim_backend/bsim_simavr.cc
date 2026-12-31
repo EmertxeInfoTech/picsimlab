@@ -28,7 +28,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../lib/jumper_rc.h"
 #include "../lib/picsimlab.h"
+#include "../lib/spareparts.h"
 #include "bsim_simavr.h"
 #include "simavr/avr_eeprom.h"
 #include "simavr/avr_extint.h"
@@ -336,7 +338,9 @@ int bsim_simavr::MInit(const char* processor, const char* fname, float freq) {
         extintreg = EIMSK;
     } else if (((std::string(avr->mmcu).compare("atmega328p") == 0)) ||
                ((std::string(avr->mmcu).compare("atmega328") == 0))) {
-        avr->reset_pc = 0x07000;  // bootloader 0x3800
+        // The bootloader at 0x3800, if there is one. Without it the program begins at once.
+        avr->reset_pc = avr->flash[0x7000] == 0xFF && avr->flash[0x7001] == 0xFF ? 0 : 0x07000;
+        jumper_avr = pkg == PDIP ? avr : NULL;
         usart_count = 1;
         UCSR_base[0] = UCSR0A;
         if (pkg == PDIP) {
@@ -421,7 +425,16 @@ int bsim_simavr::MInit(const char* processor, const char* fname, float freq) {
         }
     }
 
-    if (strcmp(SERIALDEVICE, "None")) {
+    // A pull-up is turned on by writing to the port, which changes no output.
+    for (char port = 'B'; port <= 'D'; port++) {
+        avr_irq_t* portIrq = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ(port), IOPORT_IRQ_REG_PORT);
+        if (portIrq) {
+            avr_irq_register_notify(portIrq, port_hook, NULL);
+        }
+    }
+
+    // Jumper is the serial port itself, and must not open one of the computer's.
+    if (strcmp(SERIALDEVICE, "None") && !getenv("JUMPER_PORT")) {
         serial_port_open(&serialfd, SERIALDEVICE);
     }
 
@@ -490,6 +503,8 @@ void bsim_simavr::MEnd(void) {
 
     serial_port_close(&serialfd);
 
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    jumper_avr = NULL;
     avr_terminate(avr);
 
     for (unsigned int i = 0; i < MGetPinCount(); i++)
@@ -1242,6 +1257,7 @@ void bsim_simavr::MSetAPin(unsigned int pin, float value) {
     if (pins[pin - 1].avalue == value)
         return;
 
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     pins[pin - 1].avalue = value;
     if (avr == NULL)
         return;
@@ -1417,10 +1433,17 @@ float* bsim_simavr::MGetPinOAVPtr(unsigned int pin) {
 
 void bsim_simavr::SerialSend(bitbang_uart_t* _bb_uart, const unsigned char value) {
     if (_bb_uart == &bb_uart[0]) {  // send only serial 0
+        jumper_uart_sent(0, value);
         serial_port_send(serialfd, value);
     }
     if (usart_count) {
         bitbang_uart_send(_bb_uart, value);
+    }
+}
+
+void bsim_simavr::JumperReceive(unsigned char value) {
+    if (avr->data[UCSR0B] & 0x10) {  // RXEN
+        avr_raise_irq(serial_irq[0] + IRQ_UART_BYTE_OUT, value);
     }
 }
 
@@ -1494,6 +1517,10 @@ void bsim_simavr::UpdateHardware(void) {
                     pins[bb_uart[i].rx_pin - 1].dir = PD_IN;
                     pins[bb_uart[i].tx_pin - 1].dir = PD_OUT;
                     pins[bb_uart[i].rx_pin - 1].value = 1;
+                    jumper_avr_dirty = true;
+                }
+                if (avr->data[UCSR_base[i] + 1] & 0x08) {
+                    pins[bb_uart[i].tx_pin - 1].dir = PD_OUT;  // also after the program sets up another pin of the port
                 }
 
                 pins[bb_uart[i].tx_pin - 1].value = bitbang_uart_io(&bb_uart[i], pins[bb_uart[i].rx_pin - 1].value);
@@ -1559,7 +1586,22 @@ void bsim_simavr::MStep(void) {
 void bsim_simavr::MStepResume(void) {}
 
 int bsim_simavr::MReset(int flags) {
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);  // the chip may be running, on another thread
+    float volts[MAX_PIN_COUNT];
+    for (unsigned int p = 0; p < MGetPinCount(); p++) {
+        volts[p] = pins[p].avalue;
+    }
+    if (jumper_avr) {
+        jumper_uart_reset();
+    }
     avr_reset(avr);
+    // simavr passes on a direction only if it is another than the last one, so that has to start again too.
+    for (unsigned int p = 0; p < MGetPinCount(); p++) {
+        if (pins[p].port) {
+            avr_raise_irq(avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ(*pins[p].port), IOPORT_IRQ_DIRECTION_ALL), 0);
+            avr_raise_irq(avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ(*pins[p].port), IOPORT_IRQ_REG_PORT), 0);
+        }
+    }
     if (usart_count) {
         for (int i = 0; i < usart_count; i++) {
             avr->data[UCSR_base[i] + 1] = 0x00;  // FIX the simavr reset TX enabled
@@ -1577,9 +1619,18 @@ int bsim_simavr::MReset(int flags) {
     avr_extint_set_strict_lvl_trig(avr, 7, 0);
 
     for (unsigned int p = 0; p < MGetPinCount(); p++) {
+        if (Write_stat_irq[p]) {
+            pins[p].dir = PD_IN;  // an output that was high must go low too, or it is never seen to go high again
+            pins[p].value = 1;
+        }
         MSetPin(p + 1, 0);
     }
     pins_reset();
+    // What is on the analogue pins stays, in simavr as well.
+    for (unsigned int p = 0; p < MGetPinCount(); p++) {
+        pins[p].avalue = volts[p];
+    }
+    jumper_avr_dirty = true;
     return 0;
 }
 

@@ -13,7 +13,7 @@ override CXXFLAGS += -D_SHARE_=\"share/\" -D_LIB_=\"lib/\" -DEXT_BROWSER -DNO_TO
 override CXXFLAGS += -D_WIN_ -D_LX_NOGUI -include $(NOGUI)/include/win_compat.h -Wall -O2 -std=c++17
 override CXXFLAGS += -I$(NOGUI)/include -I$(DEPS)/dev_w64/include
 
-LIBS = $(NOGUI)/lib/liblxrad_NOGUI.a -L$(DEPS)/dev_w64/lib -lOpenAL32 -lpicsim -lsimavr -lgpsim -lucsim -lcurl
+LIBS = $(NOGUI)/lib/liblxrad_NOGUI.a $(SIMAVR_TIMER) -L$(DEPS)/dev_w64/lib -lOpenAL32 -lpicsim -lsimavr -lgpsim -lucsim -lcurl
 LIBS += -lws2_32 -limagehlp -lwinmm -mconsole -static-libgcc -static-libstdc++
 
 all: $(OBJS)

@@ -26,6 +26,9 @@
 // include files
 #include "board_Arduino_Uno.h"
 #include <math.h>
+#include <chrono>
+#include "../lib/jumper_clock.h"
+#include "../lib/jumper_rc.h"
 #include "../lib/oscilloscope.h"
 #include "../lib/picsimlab.h"
 #include "../lib/spareparts.h"
@@ -342,106 +345,71 @@ void cboard_Arduino_Uno::Draw(void) {
 
 void cboard_Arduino_Uno::Run_CPU(void) {
     std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
-    int i;
-    // int j;
-    unsigned char pi;
-    const picpin* pins_;
-    unsigned int alm[100];
-
-    // int JUMPSTEPS =
-    // Window1.GetJUMPSTEPS
-    // ()*4.0; //number of steps
-    // skipped
     const int pinc = MGetPinCount();
-    const long int NSTEP = 4.0 * PICSimLab.GetNSTEP();  // number
-                                                        // of
-                                                        // steps
-                                                        // in
-                                                        // 100ms
-    const float RNSTEP = 200.0 * pinc / NSTEP;
+    unsigned int alm[MAX_PIN_COUNT] = {};
+    const picpin* pins_ = MGetPinsValues();
 
-    long long unsigned int cycle_start;
-    int twostep = 0;
-
-    // reset mean value
-
-    memset(alm, 0, pinc * sizeof(unsigned int));
-
-    // read pic.pins_ to a local
-    // variable to speed up
-
-    pins_ = MGetPinsValues();
+    // The timer that calls this isn't exact, so run for as long as it has really been.
+    static const int64_t STEP_NS = 1000;
+    static const int64_t MAX_NS = 3 * BASETIMER * 1000000LL;
+    const int64_t now =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const long int steps = jumper_time_to_run(&ran_until, now, STEP_NS, MAX_NS, false) / STEP_NS * (MGetFreq() / 1e6);
 
     if (use_spare)
         SpareParts.PreProcess();
 
-    // j = JUMPSTEPS; //step
-    // counter
-    pi = 0;
-    if (PICSimLab.GetMcuPwr())       // if
-                                     // powered
-        for (i = 0; i < NSTEP; i++)  // repeat for
-                                     // number of
-                                     // steps in
-                                     // 100ms
-        {
-            // verify if a
-            // breakpoint is
-            // reached if not
-            // run one
-            // instruction
+    if (PICSimLab.GetMcuPwr()) {
+        int pi = 0;
+        // Each step is one clock cycle.
+        for (long int i = 0; i < steps; i++) {
             if (avr_debug_type || (!mplabxd_testbp())) {
-                if (twostep) {
-                    twostep--;  // NOP
+                if (busy > 0) {
+                    busy--;  // the instruction takes more than one cycle
                 } else {
-                    cycle_start = avr->cycle;
+                    const long long unsigned int start = avr->cycle;
                     avr_run(avr);
-                    twostep = (int)(avr->cycle - cycle_start) - 1;
+                    busy = (int)(avr->cycle - start) - 1;
                 }
             }
+            jumper_avr_cycles++;
 
             InstCounterInc();
             UpdateHardware();
-
-            // avr->sleep_usec=0;
+            if (jumper_avr_cycles % 16 == 0) {
+                const int byte = jumper_avr_receive();
+                if (byte >= 0) {
+                    JumperReceive(byte);
+                }
+                if (jumper_active) {
+                    jumper_avr_sample(pins, STEP_NS);
+                }
+                if (jumper_avr_cycles % 1024 == 0) {
+                    jumper_avr_dirty = true;  // for the noise on loose wires
+                }
+            }
             if (use_oscope)
                 Oscilloscope.SetSample();
             if (use_spare)
                 SpareParts.Process();
+            if (jumper_avr_dirty) {
+                jumper_avr_dirty = false;
+                jumper_inputs();
+            }
+            if (ioupdated && jumper_active)
+                jumper_avr_edges(pins);
             ioupdated = 0;
 
-            // increment mean
-            // value counter if
-            // pin is high
+            // count how often each pin is high
             alm[pi] += pins_[pi].value;
-            pi++;
-            if (pi == pinc)
+            if (++pi == pinc)
                 pi = 0;
-            /*
-                if (j >=
-               JUMPSTEPS)//if
-               number of step is
-               bigger than steps
-               to skip
-                 {
-                  //set analog
-               pin 2 (AN0) with
-               value from scroll
-                  //pic_set_apin(2,((5.0*(scroll1->GetPosition()))/
-                  //
-               (scroll1->GetRange()-1)));
-
-                  j = -1;
-               //reset counter
-                 }
-                j++; //counter
-               increment
-             */
         }
-
-    // calculate mean value
-    for (pi = 0; pi < MGetPinCount(); pi++) {
-        cboard_Arduino_Uno::pins[pi].oavalue = (int)((alm[pi] * RNSTEP) + 55);
+        for (int p = 0; p < pinc; p++) {
+            const long int looks = steps / pinc + (p < steps % pinc);
+            if (looks > 0)
+                pins[p].oavalue = (int)(alm[p] * 200.0 / looks + 0.5) + 55;
+        }
     }
 
     if (use_spare)

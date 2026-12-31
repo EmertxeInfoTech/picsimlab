@@ -38,6 +38,8 @@ private:
 protected:
     int LED_pin;
     int PWM_pins[6];
+    int64_t ran_until = 0;  // in ns of the computer's time
+    int busy = 0;           // clock cycles that are left of an instruction
 
 public:
     std::string GetName(void) override { return BOARD_Arduino_Uno_Name; };

@@ -36,8 +36,10 @@
 
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 
+#include "../sim_backend/bsim_jumper_avr.h"
 #include "../sim_backend/bsim_qemu.h"
 #include "jumper_inputs.h"
 #include "jumper_lit.h"
@@ -77,8 +79,38 @@ static std::atomic<bool> inputs_unknown(true);  // after a restart the emulator 
 
 static void deliver(void* opaque);
 
+// The chip stands still, or runs on this thread, while one of these is there.
+struct chip_lock_t {
+    chip_lock_t() {
+        if (jumper_avr) {
+            jumper_parts_lock.lock();
+        } else {
+            qemu_mutex_lock_iothread();
+        }
+    }
+    ~chip_lock_t() {
+        if (jumper_avr) {
+            jumper_parts_lock.unlock();
+        } else {
+            qemu_mutex_unlock_iothread();
+        }
+    }
+};
+
+static uint64_t chip_now(void) {
+    return jumper_avr ? jumper_avr_now() : qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+static uint64_t avr_uart_due = 0;  // when the next byte has arrived, in clock cycles
+
 // Starts the next byte. The caller holds the emulator's lock.
 static void schedule(int id) {
+    if (jumper_avr) {
+        const int half = jumper_avr->data[0xC0] & 2 ? 8 : 16;  // U2X0
+        const int divider = (jumper_avr->data[0xC5] << 8 | jumper_avr->data[0xC4]) + 1;
+        avr_uart_due = jumper_avr_cycles + 10ULL * half * divider;
+        return;
+    }
     static QEMUTimer* timers[UARTS];
     if (!timers[id]) {
         timers[id] = (QEMUTimer*)calloc(1, sizeof(QEMUTimer));
@@ -135,6 +167,68 @@ void jumper_pin_set(int pin, int level, uint64_t now_ns) {
     }
 }
 
+int jumper_avr_receive(void) {
+    if (!uarts[0].busy || jumper_avr_cycles < avr_uart_due) {
+        return -1;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    uart_link_t& uart = uarts[0];
+    if (uart.waiting.empty()) {
+        uart.busy = false;
+        return -1;
+    }
+    const uint8_t byte = uart.waiting.front();
+    uart.waiting.pop_front();
+    schedule(0);
+    return byte;
+}
+
+void jumper_avr_edges(const picpin* pins) {
+    const uint64_t now = jumper_avr_now();
+    std::lock_guard<std::mutex> lock(mutex);
+    for (int pin : trace.pins) {
+        jumper_trace_see(&trace, pin, pins[pin - 1].value, now);
+    }
+    for (auto& wave : waves) {
+        wave.second.now = now;
+        jumper_wave_step(&wave.second, pins[wave.first - 1].value, 0);
+    }
+}
+
+void jumper_avr_sample(const picpin* pins, uint64_t inc_ns) {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (auto& lit : lits) {
+        jumper_lit_step(&lit.second, pins, inc_ns);
+    }
+}
+
+// The same as jumper_inputs, for the other chip.
+static void avr_inputs(void) {
+    board* Board = PICSimLab.GetBoard();
+    const picpin* pins = Board->MGetPinsValues();
+    const int count = Board->MGetPinCount();
+    const uint64_t now = jumper_avr_now();
+    char pulls[PINS];
+    jumper_net_t levels[PINS + 1];
+    for (int i = 0; i < count; i++) {
+        pulls[i] = jumper_avr_pull(i + 1);
+        if (nets[i]) {
+            jumper_net_add(&levels[(int)nets[i]], drives[i] ? drives[i].load() : 'z', pulls[i], false, pins[i].value);
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        if (pulls[i] == '-' || drives[i] == 'p') {
+            continue;
+        }
+        const char pull = pulls[i] == 'a' ? 'f' : pulls[i];
+        const int level = nets[i] ? jumper_net_level(&levels[(int)nets[i]], now)
+                                  : jumper_input_level(drives[i] ? drives[i].load() : 'z', pull, now);
+        if (pins[i].value != level) {
+            Board->MSetPin(i + 1, level);
+        }
+    }
+}
+
 // Runs in the emulator when the next byte has had time to arrive. jumper_step can't do this: it
 // is called in bursts, so a whole message would arrive before the program could read any of it.
 static void deliver(void* opaque) {
@@ -188,6 +282,9 @@ static char pull_of(board* Board, int pin, const port_t* ports) {
 
 // Fills in the port (0-2) and bit that a pin has.
 static bool port_and_bit(board* Board, int pin, int& port, int& bit) {
+    if (jumper_avr) {
+        return jumper_avr_usable(pin);
+    }
     char letter;
     if (sscanf(Board->MGetPinName(pin).c_str(), "P%c%i", &letter, &bit) != 2 || letter < 'A' || letter > 'C') {
         return false;
@@ -198,6 +295,10 @@ static bool port_and_bit(board* Board, int pin, int& port, int& bit) {
 
 void jumper_inputs(void) {
     if (!inputs_active) {
+        return;
+    }
+    if (jumper_avr) {
+        avr_inputs();
         return;
     }
     board* Board = PICSimLab.GetBoard();
@@ -260,9 +361,8 @@ static bool drive_reply(board* Board, const char* args) {
     }
     drives[pin - 1] = drive;
     inputs_active = true;
-    qemu_mutex_lock_iothread();
+    chip_lock_t lock;
     jumper_inputs();
-    qemu_mutex_unlock_iothread();
     return true;
 }
 
@@ -280,9 +380,8 @@ static bool join_reply(board* Board, const char* args) {
     }
     joined = any;
     inputs_active = true;
-    qemu_mutex_lock_iothread();
+    chip_lock_t lock;
     jumper_inputs();
-    qemu_mutex_unlock_iothread();
     return true;
 }
 
@@ -326,7 +425,8 @@ static bool lit_reply(board* Board, const char* args, std::string& reply) {
 
 static bool trace_reply(board* Board, const char* args, std::string& reply) {
     if (!strcmp(args, "read")) {
-        const uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        std::unique_ptr<chip_lock_t> hold(jumper_avr ? new chip_lock_t : NULL);  // its time isn't safe to read otherwise
+        const uint64_t now = chip_now();
         std::lock_guard<std::mutex> lock(mutex);
         reply = format("trace t=%llu ", now) + jumper_trace_read(&trace, 1000);
         return true;
@@ -387,22 +487,24 @@ static bool lcd_reply(const char* args, std::string& reply) {
 
 static std::string pins_reply(board* Board) {
     port_t ports[3];
-    qemu_mutex_lock_iothread();
+    std::unique_ptr<chip_lock_t> hold(new chip_lock_t);
     jumper_inputs();
-    for (int i = 0; i < 3; i++) {
-        const uint32_t base = 0x40010800 + i * 0x400;  // GPIOA, GPIOB, GPIOC
-        ports[i] = {{read_register(base), read_register(base + 4)}, read_register(base + 0xC)};
+    if (!jumper_avr) {
+        for (int i = 0; i < 3; i++) {
+            const uint32_t base = 0x40010800 + i * 0x400;  // GPIOA, GPIOB, GPIOC
+            ports[i] = {{read_register(base), read_register(base + 4)}, read_register(base + 0xC)};
+        }
+        hold.reset();
     }
-    qemu_mutex_unlock_iothread();
 
-    std::string reply = format("t=%llu", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    std::string reply = format("t=%llu", chip_now());
     const picpin* pins = Board->MGetPinsValues();
     for (int pin = 1; pin <= (int)Board->MGetPinCount(); pin++) {
         const picpin& p = pins[pin - 1];
         const bool out = p.dir == PD_OUT;
         const int mean = (int)p.oavalue - 55;
         reply += format(out ? " %llu:O:%llu:%llu:" : " %llu:I:%llu:%llu:", pin, p.value != 0, mean < 0 ? 0 : mean);
-        reply += out ? '-' : pull_of(Board, pin, ports);
+        reply += out ? '-' : jumper_avr ? jumper_avr_pull(pin) : pull_of(Board, pin, ports);
     }
     return reply;
 }
@@ -423,7 +525,7 @@ static bool wave_reply(board* Board, const char* args, std::string& reply) {
 static bool uart_read_reply(const char* args, std::string& reply) {
     int number;
     char extra;
-    if (sscanf(args, "%i %c", &number, &extra) != 1 || number < 1 || number > UARTS) {
+    if (sscanf(args, "%i %c", &number, &extra) != 1 || number < 1 || number > (jumper_avr ? 1 : UARTS)) {
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex);
@@ -443,7 +545,7 @@ static bool uart_read_reply(const char* args, std::string& reply) {
 static bool uart_write_reply(const char* args, std::string& reply) {
     int number;
     int start = 0;
-    if (sscanf(args, "%i %n", &number, &start) != 1 || number < 1 || number > UARTS || !args[start]) {
+    if (sscanf(args, "%i %n", &number, &start) != 1 || number < 1 || number > (jumper_avr ? 1 : UARTS) || !args[start]) {
         return false;
     }
     std::deque<uint8_t> bytes;
@@ -456,7 +558,7 @@ static bool uart_write_reply(const char* args, std::string& reply) {
     }
     bool fits;
     bool start_sending = false;
-    qemu_mutex_lock_iothread();
+    chip_lock_t chip;
     {
         std::lock_guard<std::mutex> lock(mutex);
         uart_link_t& uart = uarts[number - 1];
@@ -471,7 +573,6 @@ static bool uart_write_reply(const char* args, std::string& reply) {
     if (start_sending) {
         schedule(number - 1);
     }
-    qemu_mutex_unlock_iothread();
     return fits;
 }
 
@@ -481,9 +582,9 @@ bool jumper_command(const char* command, std::string& reply) {
         return true;
     }
 
-    // Everything else needs a running STM32.
+    // Everything else needs a running STM32 or ATmega328P.
     board* Board = PICSimLab.GetBoard();
-    if (!Board || Board->GetProcessorName().compare(0, 5, "stm32") || !qemu_clock_get_ns) {
+    if (!Board || (!jumper_avr && (Board->GetProcessorName().compare(0, 5, "stm32") || !qemu_clock_get_ns))) {
         return false;
     }
     if (!strcmp(command, "pins")) {

@@ -1,0 +1,223 @@
+diff --git a/simavr/sim/avr_timer.c b/simavr/sim/avr_timer.c
+index 98dfbe0..3b00a84 100644
+--- a/simavr/sim/avr_timer.c
++++ b/simavr/sim/avr_timer.c
+@@ -70,6 +70,65 @@ _timer_get_icr(
+ 	return p->io.avr->data[p->r_icr] |
+ 				(p->r_tcnth ? (p->io.avr->data[p->r_icrh] << 8) : 0);
+ }
++
++static int
++_timer_is_pwm(
++		avr_timer_t * p)
++{
++	return p->dual_slope || p->wgm_op_mode_kind == avr_timer_wgm_pwm ||
++			p->wgm_op_mode_kind == avr_timer_wgm_fast_pwm || p->wgm_op_mode_kind == avr_timer_wgm_fc_pwm;
++}
++
++static uint32_t
++_timer_get_top(
++		avr_timer_t * p)
++{
++	switch (p->mode.top) {
++		case avr_timer_wgm_reg_ocra:
++			return _timer_get_ocr(p, AVR_TIMER_COMPA);
++		case avr_timer_wgm_reg_icr:
++			return _timer_get_icr(p);
++	}
++	return p->wgm_op_mode_size;
++}
++
++static void
++avr_timer_comp_on_tov(
++		avr_timer_t *p,
++		avr_cycle_count_t when,
++		uint8_t comp);
++
++// The output of a comparator while a phase correct timer is below its value, or not.
++static void
++avr_timer_dual_output(
++		avr_timer_t *p,
++		uint8_t comp,
++		int below)
++{
++	uint8_t mode = avr_regbit_get(p->io.avr, p->comp[comp].com);
++	if (mode == avr_timer_com_clear || mode == avr_timer_com_set)
++		avr_raise_irq(&p->io.irq[TIMER_IRQ_OUT_COMP + comp], below == (mode == avr_timer_com_clear));
++}
++
++// A PWM timer takes new values only here, at the end of a period. The chip keeps them in a buffer until then.
++static void
++avr_timer_pwm_load(
++		avr_timer_t *p)
++{
++	uint32_t top = _timer_get_top(p);
++	p->tov_top = top;
++	p->tov_cycles = (uint64_t)p->cs_div_value * (p->dual_slope ? 2 * top : top + 1);
++	if (p->tov_cycles < 2)
++		p->tov_cycles = 2;
++	for (int compi = 0; compi < AVR_TIMER_COMP_COUNT; compi++) {
++		if (!p->comp[compi].r_ocr)
++			continue;
++		uint32_t ocr = _timer_get_ocr(p, compi);
++		p->comp[compi].comp_cycles = p->dual_slope ? (uint64_t)p->cs_div_value * ocr :
++				ocr <= top ? (uint64_t)p->cs_div_value * (ocr + 1) : 0;
++	}
++}
++
+ static avr_cycle_count_t
+ avr_timer_comp(
+ 		avr_timer_t *p,
+@@ -79,6 +138,20 @@ avr_timer_comp(
+ 	avr_t * avr = p->io.avr;
+ 	avr_raise_interrupt(avr, &p->comp[comp].interrupt);
+ 
++	if (p->dual_slope) {
++		uint64_t half = (uint64_t)p->cs_div_value * p->tov_top;
++		uint64_t match = p->comp[comp].comp_cycles;
++		if (avr_regbit_get(avr, p->comp[comp].com) == avr_timer_com_toggle && p->mode.top == avr_timer_wgm_reg_ocra
++				&& comp == AVR_TIMER_COMPA && p->comp[comp].com_pin.reg)
++			avr_raise_irq(&p->io.irq[TIMER_IRQ_OUT_COMP + comp],
++					AVR_IOPORT_OUTPUT | (avr_regbit_get(avr, p->comp[comp].com_pin) ? 0 : 1));
++		if (match >= half)
++			return 0;	// TOP: it matches once, and is never above it
++		int down = when - p->tov_base > half;
++		avr_timer_dual_output(p, comp, down);
++		return down ? 0 : p->tov_base + 2 * half - match;
++	}
++
+ 	// check output compare mode and set/clear pins
+ 	uint8_t mode = avr_regbit_get(avr, p->comp[comp].com);
+ 	avr_irq_t * irq = &p->io.irq[TIMER_IRQ_OUT_COMP + comp];
+@@ -305,10 +378,48 @@ avr_timer_tov(
+ 	static const avr_cycle_timer_t dispatch[AVR_TIMER_COMP_COUNT] =
+ 		{ avr_timer_compa, avr_timer_compb, avr_timer_compc };
+ 
++	int internal = !(p->ext_clock_flags & (AVR_TIMER_EXTCLK_FLAG_TN | AVR_TIMER_EXTCLK_FLAG_AS2));
++	int pwm = _timer_is_pwm(p);
++	if (pwm && internal)
++		avr_timer_pwm_load(p);
++
++	if (p->dual_slope && internal) {
++		uint64_t half = (uint64_t)p->cs_div_value * p->tov_top;
++		uint64_t gone = avr->cycle - next;
++		for (int compi = 0; compi < AVR_TIMER_COMP_COUNT; compi++) {
++			if (!p->comp[compi].r_ocr)
++				continue;
++			uint64_t match = p->comp[compi].comp_cycles;
++			uint64_t again = 2 * half - match;
++			if (match == 0 || match > half) {	// it stays at BOTTOM, or never matches
++				avr_timer_dual_output(p, compi, match != 0);
++				if (match == 0 && !start)
++					avr_raise_interrupt(avr, &p->comp[compi].interrupt);
++			} else if (gone < match) {
++				avr_timer_dual_output(p, compi, 1);
++				avr_cycle_timer_register(avr, match - gone, dispatch[compi], p);
++			} else if (gone < again) {
++				avr_timer_dual_output(p, compi, 0);
++				avr_cycle_timer_register(avr, again - gone, dispatch[compi], p);
++			} else
++				avr_timer_dual_output(p, compi, 1);
++		}
++		return next + p->tov_cycles;
++	}
++
+ 	for (int compi = 0; compi < AVR_TIMER_COMP_COUNT; compi++) {
++		if (pwm && !start && p->comp[compi].r_ocr && !(compi == AVR_TIMER_COMPA && p->mode.top == avr_timer_wgm_reg_ocra)
++				&& (p->comp[compi].comp_cycles == 0 || p->comp[compi].comp_cycles >= p->tov_cycles)) {
++			// It matches at TOP, where the output is set again at once, or never.
++			if (p->comp[compi].comp_cycles)
++				avr_raise_interrupt(avr, &p->comp[compi].interrupt);
++			avr_timer_comp_on_tov(p, when, compi);
++			continue;
++		}
+ 		if (p->comp[compi].comp_cycles) {
+ 			if (p->comp[compi].comp_cycles < p->tov_cycles && p->comp[compi].comp_cycles >= (avr->cycle - when)) {
+-				avr_timer_comp_on_tov(p, when, compi);
++				if (pwm)
++					avr_timer_comp_on_tov(p, when, compi);
+ 				avr_cycle_timer_register(avr,
+ 					p->comp[compi].comp_cycles - (avr->cycle - next),
+ 					dispatch[compi], p);
+@@ -330,6 +441,10 @@ _avr_timer_get_current_tcnt(
+ 			) {
+ 		if (p->tov_cycles) {
+ 			uint64_t when = avr->cycle - p->tov_base;
++			if (p->dual_slope) {
++				uint32_t at = when / p->cs_div_value;
++				return at <= p->tov_top ? at : 2 * p->tov_top - at;
++			}
+ 
+ 			return (when * (((uint32_t)p->tov_top)+1)) / p->tov_cycles;
+ 		}
+@@ -406,7 +521,7 @@ avr_timer_tcnt_write(
+ 
+ 		avr_timer_cancel_all_cycle_timers(avr, p, 0);
+ 
+-		uint64_t cycles = (tcnt * p->tov_cycles) / p->tov_top;
++		uint64_t cycles = p->dual_slope ? (uint64_t)tcnt * p->cs_div_value : (tcnt * p->tov_cycles) / p->tov_top;
+ 
+ 		//	printf("%s-%c %d/%d -- cycles %d/%d\n", __FUNCTION__, p->name, tcnt, p->tov_top, (uint32_t)cycles, (uint32_t)p->tov_cycles);
+ 
+@@ -446,7 +561,9 @@ avr_timer_configure(
+ 	if (!use_ext_clock) {
+ 		if (prescaler != 0)
+ 			resulting_clock = (float)avr->frequency / prescaler;
+-		p->tov_cycles = prescaler * (top+1);
++		p->tov_cycles = (uint64_t)prescaler * (p->dual_slope ? 2 * top : top + 1);
++		if (_timer_is_pwm(p) && prescaler != 0 && p->tov_cycles < 2)
++			p->tov_cycles = 2;	// TOP may be set after the timer has started
+ 		p->tov_cycles_fract = 0.0f;
+ 		tov_cycles_exact = p->tov_cycles;
+ 	} else {
+@@ -568,7 +685,7 @@ avr_timer_reconfigure(
+ 			avr_timer_configure(p, p->cs_div_value, p->wgm_op_mode_size, reset);
+ 			break;
+ 		case avr_timer_wgm_ctc: {
+-			avr_timer_configure(p, p->cs_div_value, _timer_get_ocr(p, AVR_TIMER_COMPA), reset);
++			avr_timer_configure(p, p->cs_div_value, _timer_get_top(p), reset);
+ 		}	break;
+ 		case avr_timer_wgm_pwm: {
+ 			uint16_t top = (p->mode.top == avr_timer_wgm_reg_ocra) ?
+@@ -607,6 +724,14 @@ avr_timer_write_ocr(
+ 	oldv = _timer_get_comp_ocr(avr, comp);
+ 	avr_core_watch_write(avr, addr, v);
+ 
++	if (_timer_is_pwm(timer) && timer->tov_cycles
++			&& !(timer->ext_clock_flags & (AVR_TIMER_EXTCLK_FLAG_TN | AVR_TIMER_EXTCLK_FLAG_AS2))) {
++		// avr_timer_pwm_load will take it
++		avr_raise_irq(timer->io.irq + TIMER_IRQ_OUT_PWM0, _timer_get_ocr(timer, AVR_TIMER_COMPA));
++		avr_raise_irq(timer->io.irq + TIMER_IRQ_OUT_PWM1, _timer_get_ocr(timer, AVR_TIMER_COMPB));
++		return;
++	}
++
+ 	switch (timer->wgm_op_mode_kind) {
+ 		case avr_timer_wgm_normal:
+ 			avr_timer_reconfigure(timer, 0);
+@@ -695,6 +820,14 @@ avr_timer_write(
+ 
+ 	/* mode */
+ 		p->mode = p->wgm_op[new_mode];
++		if (p->r_tcnth)
++			p->dual_slope = (new_mode >= 1 && new_mode <= 3) || (new_mode >= 8 && new_mode <= 11);
++		else {
++			p->dual_slope = p->wgm[2].reg && (new_mode == 1 || new_mode == 5);
++			// not every 8-bit timer has these in its table
++			if (p->dual_slope && p->mode.kind == avr_timer_wgm_none)
++				p->mode = new_mode == 1 ? (avr_timer_wgm_t)AVR_TIMER_WGM_FCPWM8() : (avr_timer_wgm_t)AVR_TIMER_WGM_OCPWM();
++		}
+ 		p->wgm_op_mode_kind = p->mode.kind;
+ 		p->wgm_op_mode_size = (1 << p->mode.size) - 1;
+ 
+diff --git a/simavr/sim/avr_timer.h b/simavr/sim/avr_timer.h
+index 8e99857..3092295 100644
+--- a/simavr/sim/avr_timer.h
++++ b/simavr/sim/avr_timer.h
+@@ -163,6 +163,7 @@ typedef struct avr_timer_t {
+ 	float			phase_accumulator;
+ 	uint64_t		tov_base;	// MCU cycle when the last overflow occured; when clocked externally holds external clock count
+ 	uint16_t		tov_top;	// current top value to calculate tnct
++	uint8_t			dual_slope;	// it counts up to TOP and down again: the phase correct modes
+ } avr_timer_t;
+ 
+ void avr_timer_init(avr_t * avr, avr_timer_t * port);
