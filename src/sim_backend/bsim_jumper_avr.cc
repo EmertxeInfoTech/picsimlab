@@ -34,7 +34,7 @@ bool jumper_avr_dirty = true;
 static uint8_t measured = 0;
 
 // Registers, by their address in RAM.
-enum { PINB_ = 0x23, MCUCR_ = 0x55, ADMUX_ = 0x7C, ADCSRA_ = 0x7A, UCSR0B_ = 0xC1 };
+enum { PINB_ = 0x23, MCUCR_ = 0x55, ADMUX_ = 0x7C, ADCSRA_ = 0x7A, UCSR0B_ = 0xC1, TWCR_ = 0xBC };
 enum { RXD = 2, TXD = 3 };
 
 void jumper_avr_measured(void) {
@@ -77,6 +77,10 @@ bool jumper_avr_usable(int pin) {
     return port_and_bit(pin, port, bit);
 }
 
+bool jumper_avr_i2c(int pin) {
+    return (pin == 27 || pin == 28) && jumper_avr->data[TWCR_] & 1 << 2;
+}
+
 char jumper_avr_pull(int pin) {
     int port, bit;
     if (!port_and_bit(pin, port, bit)) {
@@ -93,7 +97,7 @@ char jumper_avr_pull(int pin) {
         // The board's USB chip holds this one high through a resistor.
         return out && !(data[UCSR0B_] & 1 << 4) ? '-' : 'u';
     }
-    if (out) {
+    if (out || jumper_avr_i2c(pin)) {
         return '-';
     }
     if (set && !(data[MCUCR_] & 1 << 4)) {

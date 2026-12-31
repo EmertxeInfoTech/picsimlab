@@ -47,7 +47,7 @@ void io_PCF8574_rst(io_PCF8574_t* ioe8) {
 void io_PCF8574_init(io_PCF8574_t* ioe8) {
     dprintf("ioe8 init\n");
     bitbang_i2c_init(&ioe8->bb_i2c, 0x27);
-    ioe8->dataIn = 0;
+    ioe8->dataIn = 0xFF;  // its pins are high at power-on
     ioe8->dataOut = 0;
     io_PCF8574_rst(ioe8);
 }

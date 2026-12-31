@@ -603,10 +603,11 @@ static bool trace_reply(board* Board, const char* args, std::string& reply) {
 }
 
 static bool lcd_reply(const char* args, std::string& reply) {
-    int number;
+    int number, light = 0;
     char extra;
     std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
-    if (sscanf(args, "%i %c", &number, &extra) != 1 || number < 0 || number >= (int)SpareParts.GetCount() ||
+    const int given = sscanf(args, "%i %i %c", &number, &light, &extra);
+    if (given < 1 || given > 2 || light < 0 || light >= MAX_PIN_COUNT || number < 0 || number >= (int)SpareParts.GetCount() ||
         SpareParts.GetPart(number)->GetName() != "LCD hd44780") {
         return false;
     }
@@ -624,6 +625,9 @@ static bool lcd_reply(const char* args, std::string& reply) {
     snprintf(text, sizeof(text), "lcd on=%i cursor=%i blink=%i ", (lcd->flags & L_DON) != 0, lcd_cursor(lcd),
              (lcd->flags & L_CBL) != 0);
     reply = text;
+    if (light) {
+        reply += SpareParts.GetPinsValues()[light - 1].value ? "light=1 " : "light=0 ";
+    }
     std::string dots;
     for (int line = 0; line < 2; line++) {
         for (int column = 0; column < 16; column++) {
@@ -636,6 +640,15 @@ static bool lcd_reply(const char* args, std::string& reply) {
     }
     reply += ' ' + dots;
     return true;
+}
+
+// SDA points inwards for a moment in every byte. To Jumper it is an output all the time.
+static bool on_i2c(board* Board, int pin) {
+    if (jumper_avr) {
+        return jumper_avr_i2c(pin);
+    }
+    const bsim_qemu* chip = dynamic_cast<bsim_qemu*>(Board);
+    return chip && chip->OnI2C(pin);
 }
 
 static std::string pins_reply(board* Board) {
@@ -654,7 +667,7 @@ static std::string pins_reply(board* Board) {
     const picpin* pins = Board->MGetPinsValues();
     for (int pin = 1; pin <= (int)Board->MGetPinCount(); pin++) {
         const picpin& p = pins[pin - 1];
-        const bool out = p.dir == PD_OUT;
+        const bool out = p.dir == PD_OUT || on_i2c(Board, pin);
         const int mean = (int)p.oavalue - 55;
         reply += format(out ? " %llu:O:%llu:%llu:" : " %llu:I:%llu:%llu:", pin, p.value != 0, mean < 0 ? 0 : mean);
         reply += out ? '-' : jumper_avr ? jumper_avr_pull(pin) : pull_of(Board, pin, ports);

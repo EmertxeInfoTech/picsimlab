@@ -140,7 +140,7 @@ static int picsimlab_i2c_event(const uint8_t id, const uint8_t addr, const uint1
             }
             g_board->timer.last += 72000;
             g_board->Run_CPU_ns(72000);
-            break;
+            return g_board->master_i2c[id].ack;  // 0 if something there answered
         case I2C_FINISH:
             bitbang_i2c_ctrl_stop(&g_board->master_i2c[id]);
             g_board->timer.last += 8000;
@@ -151,10 +151,10 @@ static int picsimlab_i2c_event(const uint8_t id, const uint8_t addr, const uint1
             break;
         case I2C_WRITE:
             dprintf("==> send addr=0x%02x value=0x%02x\n", addr, event >> 8);
-            bitbang_i2c_ctrl_write(&g_board->master_i2c[id], event >> 8);  // TODO verify ACK
+            bitbang_i2c_ctrl_write(&g_board->master_i2c[id], event >> 8);
             g_board->timer.last += 72000;
             g_board->Run_CPU_ns(72000);
-            return 1;
+            return g_board->master_i2c[id].ack;
             break;
         case I2C_READ:
             bitbang_i2c_ctrl_read(&g_board->master_i2c[id]);  // TODO verify ACK
@@ -1310,6 +1310,10 @@ void bsim_qemu::MStep(void) {
                         pins[master_i2c[id_].sda_pin - 1].dir = PD_OUT;
                         pins[master_i2c[id_].sda_pin - 1].value = master_i2c[id_].sda_value;
                     } else {
+                        // Once the chip lets go, the pull-up holds SDA high, unless a part pulls it low.
+                        if (pins[master_i2c[id_].sda_pin - 1].dir == PD_OUT) {
+                            pins[master_i2c[id_].sda_pin - 1].value = 1;
+                        }
                         pins[master_i2c[id_].sda_pin - 1].dir = PD_IN;
                         master_i2c[id_].sda_value = pins[master_i2c[id_].sda_pin - 1].value;
                     }

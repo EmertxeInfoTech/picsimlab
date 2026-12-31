@@ -35,8 +35,9 @@
 //   jumper trace <pins>         records every change of up to eight pins
 //   jumper trace off            stops that
 //   jumper trace read           trace t=<ns now> base=<ns> lost=<count> <changes>, as in jumper_trace.h
-//   jumper lcd <part>           lcd on=<0|1> cursor=<place 0-31, or -1> blink=<0|1> <32 characters> <5 columns of dots for
-//                               each>, both in hexadecimal; the lowest bit of a column is at the top
+//   jumper lcd <part> [<pin>]   lcd on=<0|1> cursor=<place 0-31, or -1> blink=<0|1> <32 characters> <5 columns of dots for
+//                               each>, both in hexadecimal; the lowest bit of a column is at the top.
+//                               With the pin that its light is on, light=<0|1> comes after blink
 //   jumper answer <1-8> <pin that asks> <pin that answers> <level> <ns> <level at rest> <ns>,<ns>...
 //                               a sensor: once the first pin has been at the level for this long and leaves it, the
 //                               other one still rests for the first of the times, and then changes after each of them.

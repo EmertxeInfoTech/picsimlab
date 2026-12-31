@@ -52,4 +52,7 @@ bool jumper_avr_usable(int pin);
 // How a pin is set up: 'u' input pulled up, 'f' floating, 'a' being measured, '-' output.
 char jumper_avr_pull(int pin);
 
+// The pin belongs to the chip's I2C, whichever way it points just now.
+bool jumper_avr_i2c(int pin);
+
 #endif  // BSIM_JUMPER_AVR_H

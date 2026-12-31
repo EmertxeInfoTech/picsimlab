@@ -75,6 +75,13 @@ public:
     void EvThreadRun(void) override;
     int GetDefaultClock(void) override { return 1; };
     int GetInc_ns(void) { return inc_ns; };
+    bool OnI2C(int pin) const {
+        for (const bitbang_i2c_t& i2c : master_i2c) {
+            if (i2c.ctrl_on && (pin == i2c.scl_pin || pin == i2c.sda_pin))
+                return true;
+        }
+        return false;
+    };
     virtual void PinsExtraConfig(int cfg) {};
     user_timer_t timer;
     virtual void Run_CPU_ns(uint64_t time) = 0;

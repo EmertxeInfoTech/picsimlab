@@ -322,6 +322,55 @@ index 8e99857..3092295 100644
  } avr_timer_t;
  
  void avr_timer_init(avr_t * avr, avr_timer_t * port);
+diff --git a/simavr/sim/avr_twi.c b/simavr/sim/avr_twi.c
+index d65b7d6..c4fd9c7 100644
+--- a/simavr/sim/avr_twi.c
++++ b/simavr/sim/avr_twi.c
+@@ -80,6 +80,16 @@
+ //#undef AVR_TRACE
+ //#define AVR_TRACE(avr, ... ) printf( __VA_ARGS__)
+ 
++/* Both lines have a pull-up resistor, so a line that nothing holds low is high. */
++static void
++_avr_twi_let_go(
++                avr_twi_t * p,
++                avr_iopin_t pin)
++{
++ if (pin.port)
++  avr_raise_irq (avr_io_getirq (p->io.avr, AVR_IOCTL_IOPORT_GETIRQ (pin.port), pin.pin), 1);
++}
++
+ static inline void
+ _avr_twi_status_set(
+                     avr_twi_t * p,
+@@ -236,6 +246,7 @@ avr_twi_transfer_finished(uint32_t data, void *param)
+      else
+       {
+        p->bit_bang_ack.p_out.port = 0;
++       _avr_twi_let_go (p, p->p_sda);
+        //update pin direction
+        avr_set_r (p->bit_bang_ack.avr, p->r_ddrx, avr_core_watch_read (p->bit_bang_ack.avr, p->r_ddrx)& ~(1 << p->p_sda.pin));
+       }
+@@ -548,6 +559,11 @@ avr_twi_write(
+      p->state = 0;
+      p->peer_addr = 0;
+     }
++   else
++    {
++     _avr_twi_let_go (p, p->p_sda);
++     _avr_twi_let_go (p, p->p_scl);
++    }
+    AVR_TRACE (avr, "TWEN: %d\n", twen);
+    if (avr->data[p->r_twar])
+     {
+@@ -697,6 +713,7 @@ avr_twi_write(
+        if (do_read)
+         {
+          p->bit_bang.p_out.port = 0;
++         _avr_twi_let_go (p, p->p_sda);
+          data=0;
+          //update pin direction
+          avr_set_r (p->bit_bang.avr, p->r_ddrx, avr_core_watch_read (p->bit_bang.avr, p->r_ddrx)& ~(1 << p->p_sda.pin));
 diff --git a/simavr/sim/sim_interrupts.c b/simavr/sim/sim_interrupts.c
 index b33aad3..92e06a3 100644
 --- a/simavr/sim/sim_interrupts.c

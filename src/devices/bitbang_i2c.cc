@@ -49,10 +49,14 @@ void bitbang_i2c_rst(bitbang_i2c_t* i2c) {
     i2c->bit = 0xFF;
     i2c->byte = 0xFF;
     i2c->datab = 0;
-    i2c->ret = 0;
+    i2c->ret = 1;  // lets go of SDA
     i2c->status = 0;
     i2c->data_reading = 0;
     i2c->ctrl_on = 0;
+    // The bus rests high.
+    i2c->scl_value = 1;
+    i2c->sda_value = 1;
+    i2c->sda_dir = PD_OUT;
     dprintf("bitbang_i2c %2x rst\n", i2c->addr >> 1);
 }
 
@@ -75,7 +79,7 @@ unsigned char bitbang_i2c_io(bitbang_i2c_t* i2c, const unsigned char scl, const 
         i2c->bit = 0;
         i2c->byte = 0;
         i2c->datab = 0;
-        i2c->ret = 0;
+        i2c->ret = 1;
         i2c->data_reading = 0;
         dprintf("---->i2c start %02x!\n", i2c->addr >> 1);
         i2c->status = I2C_START;
@@ -85,7 +89,7 @@ unsigned char bitbang_i2c_io(bitbang_i2c_t* i2c, const unsigned char scl, const 
         // stop
         i2c->bit = 0xFF;
         i2c->byte = 0xFF;
-        i2c->ret = 0;
+        i2c->ret = 1;
         i2c->data_reading = 0;
         dprintf("---> i2c stop %02x!\n", i2c->addr >> 1);
         i2c->status = I2C_STOP;
@@ -208,11 +212,13 @@ static void bitbang_i2c_ctrl_callback(void* arg) {
             i2c->clkpc++;
             break;
         case I2C_STOP:
+            // One line at a time, or it looks like a start.
             if (i2c->clkpc == 0) {
                 ioupdated = 1;
-                i2c->sda_dir = PD_OUT;
-                i2c->sda_value = 1;
                 i2c->scl_value = 1;
+            } else if (i2c->clkpc == 1) {
+                ioupdated = 1;
+                i2c->sda_value = 1;
                 i2c->byte = 0xFF;
             } else {
                 i2c->status = I2C_IDLE;
@@ -261,9 +267,9 @@ static void bitbang_i2c_ctrl_callback(void* arg) {
                     case 2:
                         ioupdated = 1;
                         i2c->scl_value = 1;
-                        i2c->ack = i2c->sda_value;  // FIXME verify ack
                         break;
                     case 3:
+                        i2c->ack = i2c->sda_value;
                         i2c->scl_value = 1;
                         i2c->clkpc = -1;
                         i2c->bit++;
@@ -346,6 +352,7 @@ void bitbang_i2c_ctrl_start(bitbang_i2c_t* i2c) {
     i2c->sda_dir = PD_OUT;
     i2c->sda_value = 1;
     i2c->scl_value = 1;
+    i2c->ack = 0;
     i2c->clkpc = 0;
     i2c->status = I2C_START;
     i2c->pboard->TimerChange_us(i2c->TimerID, 2);  // FIXME only 100kHz frequency
@@ -360,7 +367,7 @@ void bitbang_i2c_ctrl_stop(bitbang_i2c_t* i2c) {
     ioupdated = 1;
     i2c->sda_dir = PD_OUT;
     i2c->sda_value = 0;
-    i2c->scl_value = 1;
+    i2c->scl_value = 0;
     i2c->clkpc = 0;
     i2c->status = I2C_STOP;
     i2c->pboard->TimerSetState(i2c->TimerID, 1);
