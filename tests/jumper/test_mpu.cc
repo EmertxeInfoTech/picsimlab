@@ -99,6 +99,57 @@ int main(void) {
     check("round Z only the gyroscope sees it", s.w[2] > 40 && near(s.a[2], 1) && s.w[0] == 0);
     now += 5000 * ms;
 
+    // In the hand: moved to the right by 5 cm and back, four times a second. It is still turned round Z by 90 degrees,
+    // so its Y points to the left. In a range that is large enough.
+    write(0x1C, 0x08);
+    double low = 9, high = -9, across = 0;
+    for (int i = 0; i < 1000; i++) {
+        if (i % 125 == 0) {
+            const double place[3] = {i % 250 ? 50.0 : 0.0, 0, 0};
+            mpu6050_move_to(&mpu, place, 60);
+        }
+        now += ms;
+        s = measure(8192);
+        low = fmin(low, s.a[1]), high = fmax(high, s.a[1]), across = fmax(across, fabs(s.a[0]));
+    }
+    check("shaken by hand: jolts both ways, along the right axis", low < -1 && high > 1 && high < 4 && across < 0.01);
+    now += 3000 * ms;
+    s = measure(8192);
+    check("then it rests", near(s.a[1], 0) && near(s.a[2], 1));
+
+    // The same way in one piece, but slowly.
+    const double far[3] = {50, 0, 0}, home[3] = {0, 0, 0};
+    mpu6050_move_to(&mpu, home, 500), now += 2000 * ms, measure();
+    mpu6050_move_to(&mpu, far, 500);
+    double most_felt = 0;
+    for (int i = 0; i < 1000; i++) {
+        now += ms;
+        most_felt = fmax(most_felt, fabs(measure(8192).a[1]));
+    }
+    check("moved slowly: hardly anything", most_felt > 0.05 && most_felt < 0.3);
+    mpu6050_move_to(&mpu, home, 500), now += 2000 * ms, measure();
+
+    mpu6050_shake(&mpu);
+    low = 9, high = -9;
+    for (int i = 0; i < 1500; i++) {
+        now += ms;
+        s = measure(8192);
+        low = fmin(low, s.a[1]), high = fmax(high, s.a[1]);
+    }
+    check("shaken: more than 1 g both ways, and then it rests", low < -1 && high > 1 && near(s.a[1], 0));
+
+    mpu6050_drop(&mpu);
+    int weightless = 0;
+    double hardest = 0;
+    for (int i = 0; i < 1500; i++) {
+        now += ms;
+        s = measure(8192);
+        if (hypot(hypot(s.a[0], s.a[1]), s.a[2]) < 0.05) weightless++;
+        hardest = fmax(hardest, s.a[2]);
+    }
+    check("dropped: no weight for as long as a fall of one metre takes", weightless > 440 && weightless < 465);
+    check("then it hits the table, and lies still", hardest > 3.9 && near(s.a[2], 1));
+
     write(0x1C, 0x10), write(0x1B, 0x18);  // 8 g and 2000 degrees a second
     check("in other ranges", near(measure(4096, 16.4).a[2], 1));
     write(0x3F, 0x12), write(0x75, 0);

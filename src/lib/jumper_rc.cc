@@ -768,22 +768,35 @@ static bool oled_reply(const char* args, std::string& reply) {
     return true;
 }
 
-// "tilt 0 30 0 -45" turns an MPU6050 round X, Y and Z, in degrees.
-static bool tilt_reply(const char* args) {
-    int number;
-    double degrees[3];
+// "tilt 0 30 0 -45" turns an MPU6050 round X, Y and Z, in degrees. "move 0 20 0 5 16" says where the hand that holds it
+// goes, in mm, and in how many ms. "move 0 drop" lets it fall, and "move 0 shake" shakes it.
+static bool tilt_reply(const char* args, bool move) {
+    int number, used = 0, ms = 0;
+    double to[3];
     char extra;
     std::unique_ptr<chip_lock_t> chip(jumper_avr ? new chip_lock_t : NULL);  // its time isn't safe to read otherwise
     std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
-    if (sscanf(args, "%i %lf %lf %lf %c", &number, &degrees[0], &degrees[1], &degrees[2], &extra) != 4 || number < 0 ||
-        number >= (int)SpareParts.GetCount()) {
+    if (sscanf(args, "%i %n", &number, &used) != 1 || number < 0 || number >= (int)SpareParts.GetCount()) {
         return false;
     }
     cpart_MPU6050* sensor = dynamic_cast<cpart_MPU6050*>(SpareParts.GetPart(number));
-    if (!sensor) {
-        return false;
+    if (!sensor || (move && !sensor->Sensor()->clock)) {
+        return false;  // before it is moved, it must be held
     }
-    mpu6050_hold(sensor->Sensor(), degrees, chip_now);
+    if (move && !strcmp(args + used, "drop")) {
+        mpu6050_drop(sensor->Sensor());
+    } else if (move && !strcmp(args + used, "shake")) {
+        mpu6050_shake(sensor->Sensor());
+    } else if (move) {
+        if (sscanf(args + used, "%lf %lf %lf %i %c", &to[0], &to[1], &to[2], &ms, &extra) != 4) {
+            return false;
+        }
+        mpu6050_move_to(sensor->Sensor(), to, ms);
+    } else if (sscanf(args + used, "%lf %lf %lf %c", &to[0], &to[1], &to[2], &extra) != 3) {
+        return false;
+    } else {
+        mpu6050_hold(sensor->Sensor(), to, chip_now);
+    }
     return true;
 }
 
@@ -961,7 +974,10 @@ bool jumper_command(const char* command, std::string& reply) {
         return trace_reply(Board, command + 6, reply);
     }
     if (!strncmp(command, "tilt ", 5)) {
-        return tilt_reply(command + 5);
+        return tilt_reply(command + 5, false);
+    }
+    if (!strncmp(command, "move ", 5)) {
+        return tilt_reply(command + 5, true);
     }
     if (!strncmp(command, "oled ", 5)) {
         return oled_reply(command + 5, reply);

@@ -77,12 +77,69 @@ void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(voi
     }
     if (!mpu->clock) {
         memset(&mpu->regs[ACCEL_XOUT_H], 0, 14);  // it has measured nothing yet
+        for (int i = 0; i < 3; i++) {
+            mpu->wanted[i] = mpu->to[i] = mpu->going[i] = mpu->place[i] = mpu->speed[i] = mpu->push[i] = 0;
+        }
+        mpu->takes = mpu->falling = mpu->shaking = 0;
         mpu->clock = clock;
         mpu->moved = clock();
     }
 }
 
-// Turns it on to where it is by now.
+void mpu6050_move_to(mpu6050_t* mpu, const double place[3], int ms) {
+    for (int i = 0; i < 3; i++) {
+        mpu->to[i] = place[i];
+    }
+    mpu->takes = ms > 0 ? ms : 1;
+}
+
+void mpu6050_drop(mpu6050_t* mpu) {
+    mpu->falling = 1;
+    mpu->shaking = 0;
+}
+
+void mpu6050_shake(mpu6050_t* mpu) {
+    if (!mpu->falling) {
+        mpu->shaking = 1;
+    }
+}
+
+// What pushes it in this millisecond, apart from the table under it or the hand that holds it up.
+static void mpu6050_push(mpu6050_t* mpu) {
+    for (int i = 0; i < 3; i++) {
+        // The mouse says where the hand is in steps. An arm makes that smooth, and is there a moment later.
+        if (mpu->takes) {
+            mpu->wanted[i] += (mpu->to[i] - mpu->wanted[i]) / mpu->takes;
+        }
+        mpu->going[i] += (mpu->wanted[i] - mpu->going[i]) / 15;
+        const double faster = 900 * (mpu->going[i] - mpu->place[i]) - 60 * mpu->speed[i];  // mm/s2
+        mpu->speed[i] += faster / 1000;
+        mpu->place[i] += mpu->speed[i] / 1000;
+        mpu->push[i] = faster / 9810;
+    }
+    if (mpu->takes) {
+        mpu->takes--;
+    }
+    if (mpu->shaking) {
+        const double t = mpu->shaking / 1000.0;
+        mpu->push[0] += 1.6 * sin(2 * M_PI * 4 * t);
+        if (++mpu->shaking > 1000) {
+            mpu->shaking = 0;
+        }
+    }
+    if (mpu->falling) {
+        const int falls = 452;  // sqrt(2 * 1 m / g)
+        const int after = mpu->falling - falls;
+        mpu->push[0] = mpu->push[1] = 0;
+        // It hits the table, and jumps a little.
+        mpu->push[2] = after < 0 ? -1 : 8 * exp(-after / 30.0) * cos(2 * M_PI * after / 40.0);
+        if (++mpu->falling > falls + 250) {
+            mpu->falling = 0;
+        }
+    }
+}
+
+// Works out where it is by now.
 static void mpu6050_move(mpu6050_t* mpu) {
     const uint64_t now = mpu->clock();
     if (now < mpu->moved) {
@@ -103,6 +160,7 @@ static void mpu6050_move(mpu6050_t* mpu) {
             }
             mpu->angles[i] += mpu->rates[i] / 1000;
         }
+        mpu6050_push(mpu);
     }
 }
 
@@ -113,7 +171,11 @@ static void mpu6050_measure(mpu6050_t* mpu) {
     }
     const double x = mpu->angles[0] * M_PI / 180, y = mpu->angles[1] * M_PI / 180;
     const double* rates = mpu->rates;
-    mpu6050_set_accel(mpu, -sin(y), sin(x) * cos(y), cos(x) * cos(y));
+    const double z = mpu->angles[2] * M_PI / 180;
+    // At rest the table pushes it upwards with 1 g. Turned into its own directions, round Z, then Y, then X:
+    const double right = mpu->push[0] * cos(z) + mpu->push[1] * sin(z), back = mpu->push[1] * cos(z) - mpu->push[0] * sin(z);
+    const double up = mpu->push[2] + 1, over = right * sin(y) + up * cos(y);
+    mpu6050_set_accel(mpu, right * cos(y) - up * sin(y), back * cos(x) + over * sin(x), over * cos(x) - back * sin(x));
     mpu6050_set_gyro(mpu, rates[0] - rates[2] * sin(y), rates[1] * cos(x) + rates[2] * sin(x) * cos(y),
                      rates[2] * cos(x) * cos(y) - rates[1] * sin(x));
     mpu6050_set_temp(mpu, 25);

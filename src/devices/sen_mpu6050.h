@@ -38,6 +38,10 @@ typedef struct {
     double angles[3];         // round X, Y and Z, in degrees
     double held[3];           // where it is being turned to
     double rates[3];          // degrees/s
+    double wanted[3], to[3], going[3], place[3], speed[3];  // of the hand it is in, in mm and mm/s
+    int takes;                // for how many ms the hand is still on its way from wanted to to
+    int falling, shaking;     // for how many ms it has been, or 0
+    double push[3];           // what that does to it, in g: to the right, to the back and upwards
 } mpu6050_t;
 
 void mpu6050_rst(mpu6050_t* mpu);
@@ -54,6 +58,11 @@ void mpu6050_set_gyro_raw(mpu6050_t* mpu, short x, short y, short z);   // degre
 // Turns it round X, then Y, then Z, in degrees, about as quickly as a hand does. The first time it is there at once.
 // From then on, what it measures comes from how it is held.
 void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(void));
+
+// The hand that holds it goes there in so many ms: to the right, to the back and upwards, in mm.
+void mpu6050_move_to(mpu6050_t* mpu, const double place[3], int ms);
+void mpu6050_drop(mpu6050_t* mpu);   // from one metre
+void mpu6050_shake(mpu6050_t* mpu);  // for a second
 
 unsigned char mpu6050_io_I2C(mpu6050_t* mpu, unsigned char scl, unsigned char sda);
 
