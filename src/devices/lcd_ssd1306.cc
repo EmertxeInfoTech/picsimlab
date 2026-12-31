@@ -34,6 +34,8 @@
 
 #include "lcd_ssd1306.h"
 
+#include <string.h>
+
 void lcd_ssd1306_rst(lcd_ssd1306_t* lcd) {
     int i, j;
     for (i = 0; i < 128; i++)
@@ -53,6 +55,13 @@ void lcd_ssd1306_rst(lcd_ssd1306_t* lcd) {
     lcd->cmd_argc = 0;
     lcd->dc = 0;
     lcd->co = 0;
+    lcd->ctrl = 0;
+    lcd->contrast = 0x7F;
+    lcd->all = 0;
+    lcd->remap = 0;
+    lcd->flip = 0;
+    lcd->line = 0;
+    lcd->offset = 0;
 
     lcd->col_start = 0;
     lcd->col_end = 127;
@@ -75,6 +84,19 @@ void lcd_ssd1306_update(lcd_ssd1306_t* lcd) {
             lcd->ram[i][j] |= 0xFF00;
 }
 
+void lcd_ssd1306_dots(const lcd_ssd1306_t* lcd, unsigned char dots[1024]) {
+    memset(dots, 0, 1024);
+    for (int row = 0; row < 64; row++) {
+        const int from = ((lcd->flip ? row : 63 - row) + lcd->line + lcd->offset) & 63;
+        for (int x = 0; x < 128; x++) {
+            const int bit = (lcd->ram[x][from >> 3] >> (from & 7)) & 1;
+            if (lcd->all || bit != lcd->inv) {
+                dots[(row >> 3) * 128 + x] |= 1 << (row & 7);
+            }
+        }
+    }
+}
+
 static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
     if (lcd->dc == 0)  // command
     {
@@ -93,12 +115,15 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
                     lcd->last_cmd = lcd->dat;
                     lcd->cmd_argc = 1;
                 } else {
+                    lcd->contrast = lcd->cmd_val;
                     lcd->cmd_argc = 0;
                 }
                 break;
             case 0XA4:
             case 0XA5:
                 dprint("Entire display on\n");
+                lcd->all = lcd->dat & 0x01;
+                lcd_ssd1306_update(lcd);
                 break;
             case 0xA6:
             case 0xA7:
@@ -158,7 +183,7 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
                 break;
             case 0x10 ... 0x1F:
                 dprint("Set Higher Column Start Address for Page Addressing Mode\n");
-                lcd->x = (lcd->x & 0x0F) | ((lcd->dat & 0x0F) << 4);
+                lcd->x = (lcd->x & 0x0F) | ((lcd->dat & 0x07) << 4);
                 break;
             case 0x20:
                 dprint("Set Memory Addressing Mode\n");
@@ -223,10 +248,13 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
                 // Hardware Configuration
             case 0x40 ... 0x7F:
                 dprint("Set Display Start Line\n");
+                lcd->line = lcd->dat & 0x3F;
+                lcd_ssd1306_update(lcd);
                 break;
             case 0xA0:
             case 0xA1:
                 dprint("Set Segment Re-map\n");
+                lcd->remap = lcd->dat & 0x01;  // only for what is written from now on
                 break;
             case 0xA8:
                 dprint("Set Multiplex Ratio\n");
@@ -240,6 +268,8 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
             case 0xC0:
             case 0xC8:
                 dprint("Set COM Output Scan Direction\n");
+                lcd->flip = lcd->dat == 0xC8;
+                lcd_ssd1306_update(lcd);
                 break;
             case 0xD3:
                 dprint("***********Set Display Offset\n");
@@ -247,7 +277,8 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
                     lcd->last_cmd = lcd->dat;
                     lcd->cmd_argc = 1;
                 } else {
-                    // TODO ssd1306 Set Display Offset
+                    lcd->offset = lcd->cmd_val & 0x3F;
+                    lcd_ssd1306_update(lcd);
                     lcd->cmd_argc = 0;
                 }
                 break;
@@ -298,7 +329,7 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
     } else  // data
     {
         dcprint("data[%i][%i]:%#02X  \n", lcd->x, lcd->y, lcd->dat);
-        lcd->ram[lcd->x][lcd->y] = 0xFF00 | lcd->dat;
+        lcd->ram[lcd->remap ? lcd->x : 127 - lcd->x][lcd->y] = 0xFF00 | lcd->dat;
         lcd->update = 1;
         switch (lcd->am) {
             case 1:  // vertical
@@ -359,12 +390,12 @@ unsigned char lcd_ssd1306_I2C_io(lcd_ssd1306_t* lcd, unsigned char sda, unsigned
     unsigned char ret = bitbang_i2c_io(&lcd->bb_i2c, scl, sda);
 
     switch (bitbang_i2c_get_status(&lcd->bb_i2c)) {
+        case I2C_ADDR:
+            lcd->ctrl = 1;
+            break;
         case I2C_DATAW:
-            if ((lcd->bb_i2c.byte > 3) && lcd->co && !lcd->cmd_argc) {
-                lcd->bb_i2c.byte = 2;
-            }
-
-            if (lcd->bb_i2c.byte == 2) {
+            if (lcd->ctrl) {
+                lcd->ctrl = 0;
                 lcd->dc = (lcd->bb_i2c.datar & 0x40) > 0;
                 lcd->co = (lcd->bb_i2c.datar & 0x80) > 0;
                 dcprint("lcd ctrl = %02X\n", lcd->bb_i2c.datar);
@@ -372,6 +403,7 @@ unsigned char lcd_ssd1306_I2C_io(lcd_ssd1306_t* lcd, unsigned char sda, unsigned
                 lcd->dat = lcd->bb_i2c.datar;
                 dcprint("write lcd =%02X\n", lcd->dat);
                 lcd_ssd1306_process(lcd);
+                lcd->ctrl = lcd->co;  // one byte only, also if it belongs to a command
             }
             break;
     }
@@ -382,26 +414,24 @@ unsigned char lcd_ssd1306_I2C_io(lcd_ssd1306_t* lcd, unsigned char sda, unsigned
 void lcd_ssd1306_draw(lcd_ssd1306_t* lcd, const unsigned int id, CanvasCmd_ft CanvasCmd, int x1, int y1, int w1, int h1,
                       int picpwr) {
     unsigned char x, y, z;
+    unsigned char dots[1024];
 
     lcd->update = 0;
 
     if (!lcd->on)
         return;
 
+    lcd_ssd1306_dots(lcd, dots);
+
     for (x = 0; x < 128; x++) {
         for (y = 0; y < 8; y++) {
-            if (lcd->ram[x][y] & 0xFF00) {
-                lcd->ram[x][y] &= 0x00FF;  // clear draw
-                for (z = 0; z < 8; z++) {
-                    if (!(lcd->ram[x][y] & (0x01 << z)) != (!lcd->inv)) {
-                        (*CanvasCmd)({.partn = id, .cmd = CC_SETCOLOR, .SetColor{0xb4, 0xff, 0xfc}});  // front
-                    } else {
-                        (*CanvasCmd)({.partn = id, .cmd = CC_SETCOLOR, .SetColor{0x0f, 0x0f, 0x17}});  // back
-                    }
-                    // canvas->Rectangle (1, x1 + (x * 2), y1 + (y * 8 * 2)+(z * 2), 2,
-                    // 2);
-                    (*CanvasCmd)({.partn = id, .cmd = CC_POINT, .Point{(float)(x1 + x), (float)(y1 + y * 8 + z)}});
+            for (z = 0; z < 8; z++) {
+                if (dots[y * 128 + x] & (0x01 << z)) {
+                    (*CanvasCmd)({.partn = id, .cmd = CC_SETCOLOR, .SetColor{0xb4, 0xff, 0xfc}});  // front
+                } else {
+                    (*CanvasCmd)({.partn = id, .cmd = CC_SETCOLOR, .SetColor{0x0f, 0x0f, 0x17}});  // back
                 }
+                (*CanvasCmd)({.partn = id, .cmd = CC_POINT, .Point{(float)(x1 + x), (float)(y1 + y * 8 + z)}});
             }
         }
     }

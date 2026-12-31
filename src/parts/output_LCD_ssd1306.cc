@@ -176,6 +176,10 @@ int cpart_LCD_ssd1306::ReadPreferences(std::string value) {
     return ret;
 }
 
+void cpart_LCD_ssd1306::RegisterRemoteControl(void) {
+    output_ids[O_LCD]->status = (void*)&lcd;
+}
+
 void cpart_LCD_ssd1306::ConfigurePropertiesWindow(void) {
     SetPCWComboWithPinNames("combo3", input_pins[0]);
     SetPCWComboWithPinNames("combo4", input_pins[1]);

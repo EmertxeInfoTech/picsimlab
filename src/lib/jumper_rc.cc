@@ -49,6 +49,7 @@
 #include "jumper_trace.h"
 #include "jumper_wave.h"
 #include "../devices/lcd_hd44780.h"
+#include "../devices/lcd_ssd1306.h"
 #include "spareparts.h"
 #include "picsimlab.h"
 
@@ -728,6 +729,38 @@ static bool trace_reply(board* Board, const char* args, std::string& reply) {
     return true;
 }
 
+// The controller of a part with a display, or NULL.
+static const void* display_of(part* Part) {
+    for (unsigned int i = 0; i < Part->GetOutputCount(); i++) {
+        if (!strcmp(Part->GetOutput(i)->name, "DS_LCD")) {
+            return Part->GetOutput(i)->status;
+        }
+    }
+    return NULL;
+}
+
+// "oled 0" is answered with what an SSD1306 shows: 8 rows of 128 bytes.
+static bool oled_reply(const char* args, std::string& reply) {
+    int number;
+    char extra;
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    if (sscanf(args, "%i %c", &number, &extra) != 1 || number < 0 || number >= (int)SpareParts.GetCount() ||
+        SpareParts.GetPart(number)->GetName() != "LCD ssd1306") {
+        return false;
+    }
+    const lcd_ssd1306_t* oled = (const lcd_ssd1306_t*)display_of(SpareParts.GetPart(number));
+    if (!oled) {
+        return false;
+    }
+    unsigned char dots[1024];
+    lcd_ssd1306_dots(oled, dots);
+    reply = format("oled on=%llu ", oled->on) + format("contrast=%llu ", oled->contrast);
+    for (unsigned char bits : dots) {
+        reply += format("%02llx", bits);
+    }
+    return true;
+}
+
 static bool lcd_reply(const char* args, std::string& reply) {
     int number, light = 0;
     char extra;
@@ -737,13 +770,7 @@ static bool lcd_reply(const char* args, std::string& reply) {
         SpareParts.GetPart(number)->GetName() != "LCD hd44780") {
         return false;
     }
-    part* Part = SpareParts.GetPart(number);
-    const lcd_t* lcd = NULL;
-    for (unsigned int i = 0; i < Part->GetOutputCount() && !lcd; i++) {
-        if (!strcmp(Part->GetOutput(i)->name, "DS_LCD")) {
-            lcd = (const lcd_t*)Part->GetOutput(i)->status;
-        }
-    }
+    const lcd_t* lcd = (const lcd_t*)display_of(SpareParts.GetPart(number));
     if (!lcd) {
         return false;
     }
@@ -906,6 +933,9 @@ bool jumper_command(const char* command, std::string& reply) {
     }
     if (!strncmp(command, "trace ", 6)) {
         return trace_reply(Board, command + 6, reply);
+    }
+    if (!strncmp(command, "oled ", 5)) {
+        return oled_reply(command + 5, reply);
     }
     if (!strncmp(command, "lcd ", 4)) {
         return lcd_reply(command + 4, reply);

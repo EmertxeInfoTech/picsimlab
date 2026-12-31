@@ -145,13 +145,17 @@ unsigned char bitbang_i2c_io(bitbang_i2c_t* i2c, const unsigned char scl, const 
                 i2c->datar = i2c->datab;
                 i2c->bit = 0;
                 i2c->datab = 0;
-                i2c->byte++;
+                if (i2c->byte < 0xFE) {
+                    i2c->byte++;  // a long message stays past its beginning, and 0xFF is for no message
+                }
                 i2c->status = I2C_DATAW;
             } else if (i2c->data_reading) {
                 i2c->datar = i2c->datab;
                 i2c->bit = 0;
                 i2c->datab = 0;
-                i2c->byte++;
+                if (i2c->byte < 0xFE) {
+                    i2c->byte++;
+                }
                 if (i2c->ack == ACK) {
                     i2c->status = I2C_DATAR;
                     dprintf("bitbang_i2c %2x need data to send\n", i2c->addr >> 1);

@@ -55,6 +55,13 @@ typedef struct {
     unsigned char cmd_val;
     unsigned char dc;
     unsigned char co;
+    unsigned char ctrl;      // the next byte on I2C says what follows
+    unsigned char contrast;  // brightness
+    unsigned char all;       // every dot is on, whatever is in the memory
+    unsigned char remap;     // column 0 is at SEG127, which is on the left of a module
+    unsigned char flip;      // the rows are scanned from COM63, which is at the top of a module
+    unsigned char line;      // the row of the memory at the top
+    unsigned char offset;
 
     unsigned char col_start;
     unsigned char col_end;
@@ -68,6 +75,8 @@ typedef struct {
 void lcd_ssd1306_rst(lcd_ssd1306_t* lcd);
 void lcd_ssd1306_init(lcd_ssd1306_t* lcd);
 void lcd_ssd1306_update(lcd_ssd1306_t* lcd);
+// What a module with its pins at the top shows: 8 rows of 128 bytes, with the lowest bit at the top.
+void lcd_ssd1306_dots(const lcd_ssd1306_t* lcd, unsigned char dots[1024]);
 
 unsigned char lcd_ssd1306_SPI_io(lcd_ssd1306_t* lcd, unsigned char din, unsigned char clk, unsigned char ncs,
                                  unsigned char nrst, unsigned char dc);
