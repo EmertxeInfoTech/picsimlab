@@ -1,41 +1,24 @@
 diff --git a/hw/block/m25p80.c b/hw/block/m25p80.c
-index 6815553..d44cb0f 100644
+index 46dbe7c521..4af9b9c67b 100644
 --- a/hw/block/m25p80.c
 +++ b/hw/block/m25p80.c
-@@ -416,6 +416,7 @@ typedef enum {
-      * Spansion: 0x35 - read control register
-      */
-     RDCR_EQIO = 0x35,
-+    WRSR2 = 0x31, /* GigaDevice, Winbond: write status register 2 */
-     RSTQIO = 0xf5,
- 
-     RNVCR = 0xB5,
-@@ -790,6 +791,13 @@ static void complete_collecting_data(Flash *s)
-         case MAN_SPANSION:
-             s->quad_enable = !!(s->data[1] & 0x02);
+@@ -821,6 +821,7 @@ static void complete_collecting_data(Flash *s)
+             }
              break;
-+        case MAN_WINBOND:
+         case MAN_WINBOND:
 +        case MAN_GIGADEVICE:
-+            /* The second byte, if there is one, is status register 2 */
-+            if (s->len > 1) {
-+                s->quad_enable = extract32(s->data[1], 1, 1);
-+            }
-+            break;
-         case MAN_ISSI:
-             s->quad_enable = extract32(s->data[0], 6, 1);
+             if (s->len > 1) {
+                 s->quad_enable = !!(s->data[1] & 0x02);
+             }
+@@ -835,6 +836,7 @@ static void complete_collecting_data(Flash *s)
+     case WRSR2:
+         switch (get_man(s)) {
+         case MAN_WINBOND:
++        case MAN_GIGADEVICE:
+             s->quad_enable = !!(s->data[0] & 0x02);
              break;
-@@ -807,6 +815,10 @@ static void complete_collecting_data(Flash *s)
-             s->write_enable = false;
-         }
-         break;
-+    case WRSR2:
-+        s->quad_enable = extract32(s->data[0], 1, 1);
-+        s->write_enable = false;
-+        break;
-     case BRWR:
-     case EXTEND_ADDR_WRITE:
-         s->ear = s->data[0];
-@@ -1068,8 +1080,11 @@ static void decode_qio_read_cmd(Flash *s)
+         default:
+@@ -1102,8 +1104,11 @@ static void decode_qio_read_cmd(Flash *s)
      s->needed_bytes = get_addr_length(s);
      /* Dummy cycles modeled with bytes writes instead of bits */
      switch (get_man(s)) {
@@ -48,173 +31,44 @@ index 6815553..d44cb0f 100644
          s->needed_bytes += WINBOND_CONTINUOUS_READ_MODE_CMD_LEN;
          s->needed_bytes += 4;
          break;
-@@ -1257,6 +1272,8 @@ static void decode_new_cmd(Flash *s, uint32_t value)
-             s->state = STATE_COLLECTING_DATA;
+@@ -1295,6 +1300,7 @@ static void decode_new_cmd(Flash *s, uint32_t value)
+             s->state = STATE_COLLECTING_VAR_LEN_DATA;
              break;
-         case MAN_MACRONIX:
-+        case MAN_WINBOND:
+         case MAN_WINBOND:
 +        case MAN_GIGADEVICE:
              s->needed_bytes = 2;
              s->state = STATE_COLLECTING_VAR_LEN_DATA;
              break;
-@@ -1267,6 +1284,14 @@ static void decode_new_cmd(Flash *s, uint32_t value)
-         s->pos = 0;
-         break;
+@@ -1321,6 +1327,7 @@ static void decode_new_cmd(Flash *s, uint32_t value)
  
-+    case WRSR2:
-+        if (s->write_enable && (get_man(s) == MAN_WINBOND || get_man(s) == MAN_GIGADEVICE)) {
-+            s->needed_bytes = 1;
-+            s->pos = 0;
-+            s->state = STATE_COLLECTING_DATA;
-+        }
-+        break;
-+
-     case WRDI:
-         s->write_enable = false;
-         if (get_man(s) == MAN_SST) {
-@@ -1429,6 +1454,8 @@ static void decode_new_cmd(Flash *s, uint32_t value)
-     case RDCR_EQIO:
          switch (get_man(s)) {
-         case MAN_SPANSION:
-+        case MAN_WINBOND:
+         case MAN_WINBOND:
++        case MAN_GIGADEVICE:
+             s->needed_bytes = 1;
+             s->state = STATE_COLLECTING_DATA;
+             s->pos = 0;
+@@ -1500,6 +1507,7 @@ static void decode_new_cmd(Flash *s, uint32_t value)
+             s->quad_enable = true;
+             break;
+         case MAN_WINBOND:
 +        case MAN_GIGADEVICE:
              s->data[0] = (!!s->quad_enable) << 1;
              s->pos = 0;
              s->len = 1;
-diff --git a/hw/char/esp32_uart.c b/hw/char/esp32_uart.c
-index 3f0fcaa..1e1bf15 100644
---- a/hw/char/esp32_uart.c
-+++ b/hw/char/esp32_uart.c
-@@ -239,7 +239,10 @@ static gboolean uart_transmit(void *do_not_use, GIOCondition cond, void *opaque)
- 
-     /* drain the fifo instantly, if the char device backend is not connected */
-     if (!qemu_chr_fe_backend_open(&s->chr)) {
--        fifo8_reset(&s->tx_fifo);
-+        while (fifo8_num_used(&s->tx_fifo) > 0) {
-+            picsimlab_uart_tx_event(s->id, fifo8_pop(&s->tx_fifo));
-+        }
-+        esp32_uart_update_irq(s);
-         return FALSE;
-     }
- 
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
-index 544753d..bad8611 100644
+index 803f793527..403d352d45 100644
 --- a/hw/gpio/esp32_gpio.c
 +++ b/hw/gpio/esp32_gpio.c
-@@ -34,6 +34,12 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
-         case 0x20: //GPIO_ENABLE_REG
-             r = s->gpio_enable;
-             break;
-+        case 0x10: //GPIO_OUT1_REG
-+            r = s->gpio_out1;
-+            break;
-+        case 0x2C: //GPIO_ENABLE1_REG
-+            r = s->gpio_enable1;
-+            break;
-         case 0x38: //A_GPIO_STRAP:
-             r = s->strap_mode;
-             break;
-@@ -135,6 +141,23 @@ static void set_gpio(void *opaque, int n, int val) {
- }
- 
- 
-+/* Tells the outside about the outputs that have changed, of the 32 pins from first on. */
-+static void show_outputs(Esp32GpioState *s, int first, uint32_t out, uint32_t out_diff, uint32_t enable,
-+                         uint32_t enable_diff, uint32_t *in) {
-+    for (int i = 0; i < 32 && first + i < 40; i++) {
-+        const uint32_t bit = 1u << i;
-+        if ((out_diff | enable_diff) & enable & bit) {
-+            qemu_set_irq(s->gpios[first + i], (out & bit) ? 1 : 0);
-+            *in = (*in & ~bit) | (out & bit);
-+        }
-+    }
-+    for (int i = 0; i < 32 && first + i < 40; i++) {
-+        if (enable_diff & (1u << i)) {
-+            qemu_set_irq(s->gpios_dir[first + i], (enable >> i) & 1);
-+        }
-+    }
-+}
-+
- static void esp32_gpio_write(void *opaque, hwaddr addr, uint64_t value,
-                              unsigned int size) {
-     Esp32GpioState *s = ESP32_GPIO(opaque);
-@@ -143,6 +166,8 @@ static void esp32_gpio_write(void *opaque, hwaddr addr, uint64_t value,
-     uint32_t oldenable;
-     oldvalue = s->gpio_out;
-     oldenable = s->gpio_enable;
-+    const uint32_t oldvalue1 = s->gpio_out1;
-+    const uint32_t oldenable1 = s->gpio_enable1;
-     switch (addr) {
-         case 0x04: //GPIO_OUT_REG
-             s->gpio_out = value;
-@@ -162,6 +187,25 @@ static void esp32_gpio_write(void *opaque, hwaddr addr, uint64_t value,
-         case 0x28: //GPIO_ENABLE_W1TC_REG
-             s->gpio_enable &= ~value;
-             break;
-+        /* GPIO32 and 33; the pins from 34 on are inputs only. */
-+        case 0x10: //GPIO_OUT1_REG
-+            s->gpio_out1 = value & 3;
-+            break;
-+        case 0x14: //GPIO_OUT1_W1TS_REG
-+            s->gpio_out1 |= value & 3;
-+            break;
-+        case 0x18: //GPIO_OUT1_W1TC_REG
-+            s->gpio_out1 &= ~value;
-+            break;
-+        case 0x2C: //GPIO_ENABLE1_REG
-+            s->gpio_enable1 = value & 3;
-+            break;
-+        case 0x30: //GPIO_ENABLE1_W1TS_REG
-+            s->gpio_enable1 |= value & 3;
-+            break;
-+        case 0x34: //GPIO_ENABLE1_W1TC_REG
-+            s->gpio_enable1 &= ~value;
-+            break;
-         case 0x38: //A_GPIO_STRAP
-             s->strap_mode = value;
-             break;
-@@ -227,29 +271,9 @@ static void esp32_gpio_write(void *opaque, hwaddr addr, uint64_t value,
-         qemu_set_irq(s->gpios_sync[0], (0x2000 | n)); ////report out sel cfg change
-     }
- 
--    //printf("out 0x%04X in 0x%04X enable 0x%04X \n"  ,s->gpio_out, s->gpio_in, s->gpio_enable);
--
--    if ((s->gpio_out != oldvalue)||(s->gpio_enable != oldenable)) {
--        uint32_t diff = (s->gpio_out ^ oldvalue) | (s->gpio_enable ^ oldenable);
--        for (int i = 0; i < 32; i++) {
--            if (((1 << i) & diff)&&((1 << i) & s->gpio_enable)){
--                qemu_set_irq(s->gpios[i], (s->gpio_out & (1 << i)) ? 1 : 0);
--                if(s->gpio_out & (1 << i)){
--                   s->gpio_in |= (1 << i);
--                }else{
--                   s->gpio_in &= ~(1 << i); 
--                } 
--            }
--        }
--    }
--    if (s->gpio_enable != oldenable) {
--        uint32_t diff =(s->gpio_enable ^ oldenable);
--        for (int i = 0; i < 32; i++) {
--            if ((1 << i) & diff){
--                qemu_set_irq(s->gpios_dir[i], (s->gpio_enable & (1 << i)) ? 1 : 0); 
--            }
--        }
--    }
-+    show_outputs(s, 0, s->gpio_out, s->gpio_out ^ oldvalue, s->gpio_enable, s->gpio_enable ^ oldenable, &s->gpio_in);
-+    show_outputs(s, 32, s->gpio_out1, s->gpio_out1 ^ oldvalue1, s->gpio_enable1, s->gpio_enable1 ^ oldenable1,
-+                 &s->gpio_in1);
- }
- 
- static const MemoryRegionOps gpio_ops = {
-@@ -258,7 +282,26 @@ static const MemoryRegionOps gpio_ops = {
+@@ -333,8 +333,30 @@ static const MemoryRegionOps gpio_ops = {
      .endianness = DEVICE_LITTLE_ENDIAN,
  };
  
--static void esp32_gpio_reset(DeviceState *dev) {}
 +/* Every pin is an input again. The levels outside stay as they are. */
-+static void esp32_gpio_reset(DeviceState *dev) {
-+    Esp32GpioState *s = ESP32_GPIO(dev);
-+    const uint32_t enable = s->gpio_enable, enable1 = s->gpio_enable1;
+ static void esp32_gpio_reset_hold(Object *obj, ResetType type)
+ {
++    Esp32GpioState *s = ESP32_GPIO(obj);
++    const uint64_t enable = s->gpio_enable | (uint64_t)s->gpio_enable1 << 32;
++
 +    s->gpio_out = s->gpio_out1 = 0;
 +    s->gpio_enable = s->gpio_enable1 = 0;
 +    s->gpio_status = s->gpio_status1 = 0;
@@ -228,49 +82,20 @@ index 544753d..bad8611 100644
 +            qemu_set_irq(s->gpios_sync[0], (0x2000 | i)); /* no PWM or other device on it */
 +        }
 +    }
-+    show_outputs(s, 0, 0, 0, 0, enable, &s->gpio_in);
-+    show_outputs(s, 32, 0, 0, 0, enable1, &s->gpio_in1);
-+}
++    for (int i = 0; i < 34; i++) {
++        if ((enable >> i) & 1) {
++            qemu_set_irq(s->gpios_dir[i], 0);
++        }
++    }
+ }
  
- static void esp32_gpio_realize(DeviceState *dev, Error **errp) {}
- 
-@@ -271,8 +314,8 @@ static void esp32_gpio_init(Object *obj) {
-     sysbus_init_mmio(sbd, &s->iomem);
-     sysbus_init_irq(sbd, &s->irq);
-     qdev_init_gpio_out_named(DEVICE(s), &s->irq, SYSBUS_DEVICE_GPIO_IRQ, 1);
--    qdev_init_gpio_out_named(DEVICE(s), s->gpios, ESP32_GPIOS, 32);
--    qdev_init_gpio_out_named(DEVICE(s), s->gpios_dir, ESP32_GPIOS_DIR, 32);
-+    qdev_init_gpio_out_named(DEVICE(s), s->gpios, ESP32_GPIOS, 40);
-+    qdev_init_gpio_out_named(DEVICE(s), s->gpios_dir, ESP32_GPIOS_DIR, 40);
-     qdev_init_gpio_out_named(DEVICE(s), s->gpios_sync, ESP32_GPIOS_SYNC, 1);
-     qdev_init_gpio_in_named(DEVICE(s), set_gpio, ESP32_GPIOS_IN, 40);
-     s->gpio_in = 0x1;
+ static void esp32_gpio_realize(DeviceState *dev, Error **errp)
 diff --git a/hw/misc/esp32_dport.c b/hw/misc/esp32_dport.c
-index d73b628..d6133c0 100644
+index a3e8be2118..6a62c8e38b 100644
 --- a/hw/misc/esp32_dport.c
 +++ b/hw/misc/esp32_dport.c
-@@ -122,6 +122,9 @@ static uint64_t esp32_dport_read(void *opaque, hwaddr addr, unsigned int size)
-     case A_DPORT_SLAVE_SPI_CONFIG:
-         r = s->slave_spi_config_reg;
-         break;
-+    case A_DPORT_WIFI_CLK_EN: /* newer programs check that their clocks are on */
-+        r = s->wifi_clk_en_reg;
-+        break;
-     }
- 
-     return r;
-@@ -145,6 +148,9 @@ static void esp32_dport_write(void *opaque, hwaddr addr,
-         s->appcpu_clkgate_state = value & 1;
-         qemu_set_irq(s->appcpu_stall_req, s->appcpu_stall_state || !s->appcpu_clkgate_state);
-         break;
-+    case A_DPORT_WIFI_CLK_EN:
-+        s->wifi_clk_en_reg = value;
-+        break;
-     case A_DPORT_APPCPU_RUNSTALL:
-         s->appcpu_stall_state = value & 1;
-         qemu_set_irq(s->appcpu_stall_req, s->appcpu_stall_state || !s->appcpu_clkgate_state);
-@@ -371,6 +377,7 @@ static void esp32_dport_reset(DeviceState *dev)
-     Esp32DportState *s = ESP32_DPORT(dev);
+@@ -382,6 +382,7 @@ static void esp32_dport_reset_hold(Object *obj, ResetType type)
+     Esp32DportState *s = ESP32_DPORT(obj);
  
      s->appcpu_boot_addr = 0;
 +    s->wifi_clk_en_reg = 0xfffce030;
@@ -278,7 +103,7 @@ index d73b628..d6133c0 100644
      s->appcpu_reset_state = true;
      s->appcpu_stall_state = false;
 diff --git a/hw/misc/esp32_ledc.c b/hw/misc/esp32_ledc.c
-index 773d44e..8049f5f 100644
+index 773d44e1cd..8049f5f6ee 100644
 --- a/hw/misc/esp32_ledc.c
 +++ b/hw/misc/esp32_ledc.c
 @@ -50,7 +50,7 @@ static uint32_t esp32_ledc_get_percent(Esp32LEDCState *s, uint32_t value, int  c
@@ -300,10 +125,10 @@ index 773d44e..8049f5f 100644
          
          }break;
 diff --git a/hw/misc/esp32_sens.c b/hw/misc/esp32_sens.c
-index 823b851..493a119 100644
+index 1bfec97f04..bd8fc4d4d7 100644
 --- a/hw/misc/esp32_sens.c
 +++ b/hw/misc/esp32_sens.c
-@@ -78,12 +78,14 @@ static void esp32_sens_write(void *opaque, hwaddr addr, uint64_t value,
+@@ -80,12 +80,14 @@ static void esp32_sens_write(void *opaque, hwaddr addr, uint64_t value,
       cval = (value & 0x7FF80000) >> 19;
       if(cval){
         s->channel1 = bitpos(cval);
@@ -319,23 +144,31 @@ index 823b851..493a119 100644
      break;
      }
 diff --git a/hw/misc/esp32_wifi.c b/hw/misc/esp32_wifi.c
-index 227be93..3a92653 100644
+index 6b8cf9cf3d..9db63c7707 100644
 --- a/hw/misc/esp32_wifi.c
 +++ b/hw/misc/esp32_wifi.c
-@@ -139,6 +139,11 @@ static void esp32_wifi_reset(DeviceState *dev)
- 
-     s->dma_inlink_address=0;
-     memset(s->mem,0,sizeof(s->mem));
+@@ -421,8 +421,17 @@ static Property esp32_wifi_properties[] = {
+ static void esp32_wifi_reset_enter(Object *obj, ResetType type)
+ {
+     Esp32WifiState *s = ESP32_WIFI(obj);
+-    if(s)
+-	    s->ap_state=0;
 +    /* what the last program was told must not reach the next one */
++    s->dma_inlink_address = 0;
++    s->dma_inlink_ptr = 0;
++    memset(s->mem, 0, sizeof(s->mem));
 +    s->raw_interrupt = 0;
 +    qemu_set_irq(s->irq, 0);
-+    timer_del(s->inject_timer);
-+    timer_del(s->wait_ack_timer);
-     Esp32_WLAN_reset_ap(s);
++    if (s->inject_timer) {
++        timer_del(s->inject_timer);
++        timer_del(s->wait_ack_timer);
++    }
++    Esp32_WLAN_reset_ap(s);
  }
  
+ static void esp32_wifi_class_init(ObjectClass *klass, void *data)
 diff --git a/hw/ssi/esp32_spi.c b/hw/ssi/esp32_spi.c
-index 9baec67..c3b772c 100644
+index cb0a1d1722..4153c1e96e 100644
 --- a/hw/ssi/esp32_spi.c
 +++ b/hw/ssi/esp32_spi.c
 @@ -290,7 +290,7 @@ static void esp32_spi_do_command(Esp32SpiState* s, uint32_t cmd_reg)
@@ -348,10 +181,10 @@ index 9baec67..c3b772c 100644
  
      case R_SPI_CMD_PP_MASK:
 diff --git a/hw/xtensa/esp32_picsimlab.c b/hw/xtensa/esp32_picsimlab.c
-index f512c73..485ee19 100644
+index 3f63d65dab..3a1c6db161 100644
 --- a/hw/xtensa/esp32_picsimlab.c
 +++ b/hw/xtensa/esp32_picsimlab.c
-@@ -110,6 +110,8 @@ typedef struct {
+@@ -111,6 +111,8 @@ typedef struct {
      void (*picsimlab_rmt_event)(const uint8_t channel, const uint32_t config0, const uint32_t value);
  } callbacks_t;
  
@@ -360,7 +193,7 @@ index f512c73..485ee19 100644
  //prototypes
  void qemu_picsimlab_register_callbacks(void * arg);
  void qemu_picsimlab_set_apin(int chn,int value);
-@@ -129,9 +131,53 @@ void qemu_picsimlab_uart_receive(const int id, const uint8_t *buf, int size);
+@@ -130,9 +132,53 @@ void qemu_picsimlab_uart_receive(const int id, const uint8_t *buf, int size);
  #define QEMU_INTERNAL_UART0_BAUD 7
  #define QEMU_INTERNAL_UART1_BAUD 8
  #define QEMU_INTERNAL_UART2_BAUD 9
@@ -414,7 +247,7 @@ index f512c73..485ee19 100644
    case QEMU_INTERNAL_STRAP:
      return &global_s->gpio.strap_mode;
      break;
-@@ -165,6 +211,16 @@ uint32_t *qemu_picsimlab_get_internals(int cfg) {
+@@ -166,6 +212,16 @@ uint32_t *qemu_picsimlab_get_internals(int cfg) {
      return &global_s->uart[2].baud_rate;
      break;
  
@@ -431,7 +264,7 @@ index f512c73..485ee19 100644
    default:
      printf("Invalid internal request\n"); 
      break; 
-@@ -364,6 +420,8 @@ static void esp32_soc_reset(DeviceState *dev)
+@@ -367,6 +423,8 @@ static void esp32_soc_reset(DeviceState *dev)
          device_cold_reset(DEVICE(&s->sha));
          device_cold_reset(DEVICE(&s->rsa));
          device_cold_reset(DEVICE(&s->gpio));
@@ -440,7 +273,7 @@ index f512c73..485ee19 100644
          for (int i = 0; i < ESP32_UART_COUNT; ++i) {
              device_cold_reset(DEVICE(&s->uart[i]));
          }
-@@ -732,6 +790,9 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+@@ -766,6 +824,9 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
      memory_region_add_subregion_overlap(sys_mem, esp32_memmap[ESP32_MEMREGION_FRAMEBUF].base, &s->rgb.vram, 0);
  
      esp32_soc_add_unimp_device(sys_mem, "esp32.rtcio", DR_REG_RTCIO_BASE, 0x400,0);
@@ -450,57 +283,8 @@ index f512c73..485ee19 100644
      esp32_soc_add_unimp_device(sys_mem, "esp32.hinf", DR_REG_HINF_BASE, 0x1000,0);
      esp32_soc_add_unimp_device(sys_mem, "esp32.slc", DR_REG_SLC_BASE, 0x1000,0);
      esp32_soc_add_unimp_device(sys_mem, "esp32.slchost", DR_REG_SLCHOST_BASE, 0x1000,0);
-@@ -808,7 +869,7 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
-       pout_irq = qemu_allocate_irqs (pout_irq_handler, NULL, pinmap[0]+1);
-       for(int pin = 1; pin < (pinmap[0]+1); pin++){
-         if(pinmap[pin] >= 0 ){
--           if(pinmap[pin]  < 32){
-+           if(pinmap[pin]  < 34){
-               qdev_connect_gpio_out_named(DEVICE(&s->gpio), ESP32_GPIOS, pinmap[pin], pout_irq[pin]);
-               qdev_connect_gpio_out_named(DEVICE(&s->gpio), ESP32_GPIOS_DIR, pinmap[pin] , pdir_irq[pin]);
-               pin_irq[pin]=qdev_get_gpio_in_named(DEVICE(&s->gpio), ESP32_GPIOS_IN, pinmap[pin]);
-diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
-index e1b8a86..1551dc9 100644
---- a/include/hw/gpio/esp32_gpio.h
-+++ b/include/hw/gpio/esp32_gpio.h
-@@ -31,11 +31,12 @@ typedef struct Esp32GpioState {
-     uint32_t gpio_acpu_int;
-     uint32_t gpio_acpu_int1;
-     uint32_t gpio_enable;
-+    uint32_t gpio_enable1;
-     uint32_t gpio_pin[40];
-     uint32_t gpio_in_sel[256];
-     uint32_t gpio_out_sel[40];
--    qemu_irq gpios[32];
--    qemu_irq gpios_dir[32];
-+    qemu_irq gpios[40];
-+    qemu_irq gpios_dir[40];
-     qemu_irq gpios_sync[1];
- } Esp32GpioState;
- 
-diff --git a/include/hw/misc/esp32_dport.h b/include/hw/misc/esp32_dport.h
-index 988c6ab..ce35a1b 100644
---- a/include/hw/misc/esp32_dport.h
-+++ b/include/hw/misc/esp32_dport.h
-@@ -74,6 +74,7 @@ typedef struct Esp32DportState {
-     uint32_t cpuperiod_sel;
-     uint32_t cache_ill_trap_en_reg;
-     uint32_t slave_spi_config_reg;
-+    uint32_t wifi_clk_en_reg;
- 
- } Esp32DportState;
- 
-@@ -92,6 +93,8 @@ REG32(DPORT_APPCPU_CLK, 0x30)
- REG32(DPORT_APPCPU_RUNSTALL, 0x34)
- REG32(DPORT_APPCPU_BOOT_ADDR, 0x38)
- 
-+REG32(DPORT_WIFI_CLK_EN, 0xcc)
-+
- REG32(DPORT_CPU_PER_CONF, 0x3c)
-     FIELD(DPORT_CPU_PER_CONF, CPUPERIOD_SEL, 0, 2)
- 
 diff --git a/include/hw/misc/esp32_ledc.h b/include/hw/misc/esp32_ledc.h
-index 7a41ce8..1ebe062 100644
+index 7a41ce8290..1ebe062021 100644
 --- a/include/hw/misc/esp32_ledc.h
 +++ b/include/hw/misc/esp32_ledc.h
 @@ -17,6 +17,7 @@ typedef struct Esp32LEDCState {
@@ -512,7 +296,7 @@ index 7a41ce8..1ebe062 100644
      uint32_t channel_conf0_reg[ESP32_LEDC_CHANNEL_CNT];
      float duty[ESP32_LEDC_CHANNEL_CNT];
 diff --git a/include/hw/misc/esp32_sens.h b/include/hw/misc/esp32_sens.h
-index a2f7ed5..0e57b7f 100644
+index a2f7ed5f55..0e57b7f8da 100644
 --- a/include/hw/misc/esp32_sens.h
 +++ b/include/hw/misc/esp32_sens.h
 @@ -15,6 +15,7 @@ typedef struct Esp32SensState {
@@ -523,27 +307,14 @@ index a2f7ed5..0e57b7f 100644
  } Esp32SensState;
  
  //#define ESP32_RNG_BASE (DR_REG_WDEV_BASE + 0x144)
-diff --git a/meson.build b/meson.build
-index a9c4f28..3d2ba07 100644
---- a/meson.build
-+++ b/meson.build
-@@ -25,7 +25,7 @@ if targetos == 'windows' and add_languages('cpp', required: false, native: false
-   cxx = meson.get_compiler('cpp')
- endif
- if targetos == 'darwin' and \
--   add_languages('objc', required: get_option('cocoa'), native: false)
-+   add_languages('objc', required: true, native: false)
-   all_languages += ['objc']
-   objc = meson.get_compiler('objc')
- endif
-diff --git a/softmmu/cpu-timers.c b/softmmu/cpu-timers.c
-index 117408c..51202f6 100644
---- a/softmmu/cpu-timers.c
-+++ b/softmmu/cpu-timers.c
-@@ -87,11 +87,54 @@ int64_t cpu_get_clock_locked(void)
-  * Return the monotonic time elapsed in VM, i.e.,
-  * the time between vm_start and vm_stop
-  */
+diff --git a/system/cpu-timers.c b/system/cpu-timers.c
+index 856e502e34..60c97eeabb 100644
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -82,6 +82,45 @@ int64_t cpu_get_clock_locked(void)
+     return time;
+ }
+ 
 +/*
 + * While this is set, the clock doesn't count the time that the host took away
 + * from a vCPU between two looks at the clock. A program that measures pulses
@@ -583,8 +354,10 @@ index 117408c..51202f6 100644
 +    return ti;
 +}
 +
- int64_t cpu_get_clock(void)
- {
+ /*
+  * Return the monotonic time elapsed in VM, i.e.,
+  * the time between vm_start and vm_stop
+@@ -91,6 +130,10 @@ int64_t cpu_get_clock(void)
      int64_t ti;
      unsigned start;
  

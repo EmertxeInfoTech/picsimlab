@@ -20,7 +20,7 @@ PICSIM_COMMIT=3ee791875e15097a2d219c6afe08a8eadc17b673
 SIMAVR_COMMIT=a85ab767b4340f023819b072830b333d2a91cee7
 UCSIM_COMMIT=b6e1bf5b5c79301da3b77d236ba6b9071a42ded1
 QEMU_COMMIT=8cd69e3b15f92ccfb897639f6fe454ebee61f371
-QEMU_ESP32_COMMIT=98f1cbda8c214a151a4687eb21dec9daf7f1d0f1  # of the branch picsimlab-esp32
+QEMU_ESP32_COMMIT=1d913c12dcc73f03b511d803592183382d818fd9  # of the branch picsimlab-esp32, 10 December 2026
 
 # fetch <name> <commit> [repository]: the source at that commit, in $CACHE/<name>
 fetch() {
