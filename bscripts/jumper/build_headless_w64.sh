@@ -16,7 +16,7 @@ DEV_SHA256=9a3563ac766fccdfad1b8fc5e8d2d6cf863d6ea091663ac968a0c5311e101a25
 NOGUI_URL=https://github.com/lcgamboa/lxrad_nogui
 NOGUI_COMMIT=4d4652f
 SIMAVR_URL=https://github.com/lcgamboa/simavr
-SIMAVR_COMMIT=a85ab767b4340f023819b072830b333d2a91cee7
+SIMAVR_COMMIT=6b0eeb478a227f8cc14fa5cd4a598a392fa20b4d
 
 [ -f "$CACHE/$DEV_ZIP" ] || curl -fsSL -o "$CACHE/$DEV_ZIP" "$DEV_URL"
 echo "$DEV_SHA256  $CACHE/$DEV_ZIP" | sha256sum -c -

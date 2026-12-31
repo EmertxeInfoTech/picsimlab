@@ -371,19 +371,3 @@ index d65b7d6..c4fd9c7 100644
           data=0;
           //update pin direction
           avr_set_r (p->bit_bang.avr, p->r_ddrx, avr_core_watch_read (p->bit_bang.avr, p->r_ddrx)& ~(1 << p->p_sda.pin));
-diff --git a/simavr/sim/sim_interrupts.c b/simavr/sim/sim_interrupts.c
-index b33aad3..92e06a3 100644
---- a/simavr/sim/sim_interrupts.c
-+++ b/simavr/sim/sim_interrupts.c
-@@ -264,8 +264,9 @@ avr_service_interrupts(
- 
- 	// now move the one at the front of the fifo in the slot of
- 	// the one we service
--	table->pending.buffer[(table->pending.read + mini) % avr_int_pending_fifo_size] =
--			avr_int_pending_read(&table->pending);
-+	// (in two steps: reading moves the front, and C doesn't say which side of an assignment comes first)
-+	int slot = (table->pending.read + mini) % avr_int_pending_fifo_size;
-+	table->pending.buffer[slot] = avr_int_pending_read(&table->pending);
- 	avr_raise_irq(avr->interrupts.irq + AVR_INT_IRQ_PENDING,
- 			avr_has_pending_interrupts(avr));
- 
