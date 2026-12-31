@@ -26,6 +26,8 @@
 #ifndef LCD_SSD1306
 #define LCD_SSD1306
 
+#include <stdint.h>
+
 #include "../lib/draw.h"
 #include "bitbang_i2c.h"
 #include "bitbang_spi.h"
@@ -62,6 +64,12 @@ typedef struct {
     unsigned char flip;      // the rows are scanned from COM63, which is at the top of a module
     unsigned char line;      // the row of the memory at the top
     unsigned char offset;
+    unsigned char scroll[5];   // what was asked for: first row of 8, time, last row of 8, dots up, and 1 for left
+    unsigned char scrolling;   // 1 from the command on, and 2 once its beginning is known
+    unsigned char scroll_top;  // these lines stay when it goes up
+    unsigned char scroll_lines;
+    unsigned char scrolled_up;
+    uint64_t scroll_since;  // when it moved last, in ns
 
     unsigned char col_start;
     unsigned char col_end;
@@ -75,6 +83,8 @@ typedef struct {
 void lcd_ssd1306_rst(lcd_ssd1306_t* lcd);
 void lcd_ssd1306_init(lcd_ssd1306_t* lcd);
 void lcd_ssd1306_update(lcd_ssd1306_t* lcd);
+// Moves the picture as far as it has scrolled by now. The time is that of the chip, in ns.
+void lcd_ssd1306_scroll(lcd_ssd1306_t* lcd, uint64_t now);
 // What a module with its pins at the top shows: 8 rows of 128 bytes, with the lowest bit at the top.
 void lcd_ssd1306_dots(const lcd_ssd1306_t* lcd, unsigned char dots[1024]);
 

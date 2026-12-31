@@ -36,7 +36,7 @@ index 221301e..7b17363 100644
        switch (cfg & 0x0FFF)
        {
 diff --git a/hw/arm/stm32_i2c.c b/hw/arm/stm32_i2c.c
-index ca3cf24..d0a6d9b 100644
+index ca3cf24..a34ac23 100644
 --- a/hw/arm/stm32_i2c.c
 +++ b/hw/arm/stm32_i2c.c
 @@ -220,6 +220,9 @@ static void stm32_i2c_byte_done(void *opaque)
@@ -97,6 +97,20 @@ index ca3cf24..d0a6d9b 100644
  
      default:
          if (offset < ARRAY_SIZE(s->regs)) {
+@@ -419,6 +429,13 @@ stm32_i2c_reset_enter(Object *obj, ResetType type)
+ //    s->regs[R_SR] = R_SR_RESET;
+       s->clrseq = 0;
+       s->needstop = 0;
++      /* Nothing of a message that was on its way may reach the program that starts now. */
++      stm32_i2c_byte_cancel(s);
++      memset(s->regs, 0, sizeof(s->regs));
++      s->RX_BUFF = 0;
++      s->receiving = 0;
++      s->nacked = 0;
++      i2c_end_transfer(s->bus);
+ }
+ 
+ 
 diff --git a/hw/arm/stm32_rcc.c b/hw/arm/stm32_rcc.c
 index 4e0452d..49ddb28 100644
 --- a/hw/arm/stm32_rcc.c

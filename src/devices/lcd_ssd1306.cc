@@ -62,6 +62,11 @@ void lcd_ssd1306_rst(lcd_ssd1306_t* lcd) {
     lcd->flip = 0;
     lcd->line = 0;
     lcd->offset = 0;
+    memset(lcd->scroll, 0, sizeof(lcd->scroll));
+    lcd->scrolling = 0;
+    lcd->scroll_top = 0;
+    lcd->scroll_lines = 64;
+    lcd->scrolled_up = 0;
 
     lcd->col_start = 0;
     lcd->col_end = 127;
@@ -84,10 +89,46 @@ void lcd_ssd1306_update(lcd_ssd1306_t* lcd) {
             lcd->ram[i][j] |= 0xFF00;
 }
 
+void lcd_ssd1306_scroll(lcd_ssd1306_t* lcd, uint64_t now) {
+    static const unsigned short frames[8] = {5, 64, 128, 256, 3, 4, 25, 2};
+    if (!lcd->scrolling) {
+        return;
+    }
+    if (lcd->scrolling == 1) {
+        lcd->scrolling = 2;
+        lcd->scroll_since = now;
+    }
+    const uint64_t each = frames[lcd->scroll[1] & 7] * 10000000ULL;  // about 100 frames a second
+    if (now < lcd->scroll_since + each) {
+        return;
+    }
+    const uint64_t steps = (now - lcd->scroll_since) / each;
+    lcd->scroll_since += steps * each;
+    const int left = lcd->scroll[4] == lcd->remap;  // column 0 can be at either side
+    const int by = left ? 128 - steps % 128 : steps % 128;
+    for (int y = lcd->scroll[0]; y <= lcd->scroll[2]; y++) {
+        unsigned short row[128];
+        for (int x = 0; x < 128; x++) {
+            row[(x + by) & 127] = lcd->ram[x][y] | 0xFF00;
+        }
+        for (int x = 0; x < 128; x++) {
+            lcd->ram[x][y] = row[x];
+        }
+    }
+    if (lcd->scroll_lines) {
+        lcd->scrolled_up = (lcd->scrolled_up + steps * lcd->scroll[3]) % lcd->scroll_lines;
+    }
+    lcd->update = 1;
+}
+
 void lcd_ssd1306_dots(const lcd_ssd1306_t* lcd, unsigned char dots[1024]) {
     memset(dots, 0, 1024);
     for (int row = 0; row < 64; row++) {
-        const int from = ((lcd->flip ? row : 63 - row) + lcd->line + lcd->offset) & 63;
+        int line = lcd->flip ? row : 63 - row;
+        if (lcd->scrolled_up && line >= lcd->scroll_top && line < lcd->scroll_top + lcd->scroll_lines) {
+            line = lcd->scroll_top + (line - lcd->scroll_top + lcd->scrolled_up) % lcd->scroll_lines;
+        }
+        const int from = (line + lcd->line + lcd->offset) & 63;
         for (int x = 0; x < 128; x++) {
             const int bit = (lcd->ram[x][from >> 3] >> (from & 7)) & 1;
             if (lcd->all || bit != lcd->inv) {
@@ -145,7 +186,11 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
                     lcd->last_cmd = lcd->dat;
                     lcd->cmd_argc = 6;
                 } else {
-                    // TODO ssd1306 Scrolling Command Table
+                    if (lcd->cmd_argc >= 3 && lcd->cmd_argc <= 5) {
+                        lcd->scroll[5 - lcd->cmd_argc] = lcd->cmd_val & 7;
+                    }
+                    lcd->scroll[3] = 0;
+                    lcd->scroll[4] = lcd->dat == 0x27;
                     lcd->cmd_argc--;
                 }
                 break;
@@ -156,15 +201,24 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
                     lcd->last_cmd = lcd->dat;
                     lcd->cmd_argc = 5;
                 } else {
-                    // TODO ssd1306 Continuous Vertical and Horizontal Scroll Setup
+                    if (lcd->cmd_argc >= 2 && lcd->cmd_argc <= 4) {
+                        lcd->scroll[4 - lcd->cmd_argc] = lcd->cmd_val & 7;
+                    } else if (lcd->cmd_argc == 1) {
+                        lcd->scroll[3] = lcd->cmd_val & 63;
+                    }
+                    lcd->scroll[4] = lcd->dat == 0x2A;
                     lcd->cmd_argc--;
                 }
                 break;
             case 0x2E:
                 dprint("***********Deactivate scroll\n");
+                lcd->scrolling = 0;
+                lcd->scrolled_up = 0;
+                lcd_ssd1306_update(lcd);
                 break;
             case 0x2F:
                 dprint("***********Activate scroll\n");
+                lcd->scrolling = 1;
                 break;
             case 0xA3:
                 dprint("***********Set Vertical Scroll\n");
@@ -172,7 +226,11 @@ static void lcd_ssd1306_process(lcd_ssd1306_t* lcd) {
                     lcd->last_cmd = lcd->dat;
                     lcd->cmd_argc = 2;
                 } else {
-                    // TODO ssd1306 Set Vertical Scroll
+                    if (lcd->cmd_argc == 2) {
+                        lcd->scroll_top = lcd->cmd_val & 63;
+                    } else {
+                        lcd->scroll_lines = lcd->cmd_val & 127;
+                    }
                     lcd->cmd_argc--;
                 }
                 break;

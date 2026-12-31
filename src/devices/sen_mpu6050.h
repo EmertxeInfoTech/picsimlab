@@ -23,6 +23,8 @@
    For e-mail suggestions :  lcgamboa@yahoo.com
    ######################################################################## */
 
+#include <stdint.h>
+
 #include "bitbang_i2c.h"
 
 typedef struct {
@@ -30,6 +32,12 @@ typedef struct {
     unsigned char addr;
     bitbang_i2c_t bb_i2c;
     unsigned int update;
+    // Only once mpu6050_hold has been called:
+    uint64_t (*clock)(void);  // in ns, or NULL
+    uint64_t moved;           // when its angles were worked out
+    double angles[3];         // round X, Y and Z, in degrees
+    double held[3];           // where it is being turned to
+    double rates[3];          // degrees/s
 } mpu6050_t;
 
 void mpu6050_rst(mpu6050_t* mpu);
@@ -42,6 +50,10 @@ void mpu6050_set_accel(mpu6050_t* mpu, double x, double y, double z);   // g
 void mpu6050_set_gyro(mpu6050_t* mpu, double x, double y, double z);    // degrees/s
 void mpu6050_set_accel_raw(mpu6050_t* mpu, short x, short y, short z);  // g
 void mpu6050_set_gyro_raw(mpu6050_t* mpu, short x, short y, short z);   // degrees/s
+
+// Turns it round X, then Y, then Z, in degrees, about as quickly as a hand does. The first time it is there at once.
+// From then on, what it measures comes from how it is held.
+void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(void));
 
 unsigned char mpu6050_io_I2C(mpu6050_t* mpu, unsigned char scl, unsigned char sda);
 

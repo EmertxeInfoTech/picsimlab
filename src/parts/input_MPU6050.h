@@ -59,6 +59,7 @@ public:
     unsigned short GetOutputId(char* name) override;
     void setMpuReg(unsigned char addr, unsigned char val);
     unsigned char getValues(unsigned char addr);
+    mpu6050_t* Sensor(void) { return &mpu; }
 
 private:
     void RegisterRemoteControl(void) override;

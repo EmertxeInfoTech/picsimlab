@@ -80,6 +80,28 @@ int main(void) {
     check("a column outside stays inside", oled.x < 128);
 
     // Which way up. A module has A1 and C8 for the pins at the top.
+    // Scrolling, as Adafruit's library asks for it. A frame takes 10 ms, and the fastest setting here moves every 5.
+    const uint64_t ms = 1000000;
+    start();
+    send({0x40, 0xAA, 0x55});
+    send({0x00, 0x26, 0x00, 0, 0x00, 7, 0x00, 0xFF, 0x2F});
+    lcd_ssd1306_scroll(&oled, 100 * ms);
+    lcd_ssd1306_scroll(&oled, 251 * ms);
+    check("it scrolls to the right", page(0, 0) == 0 && page(3, 0) == 0xAA && page(4, 0) == 0x55);
+    lcd_ssd1306_scroll(&oled, 100 * ms + 128 * 50 * ms);
+    check("and comes round", page(0, 0) == 0xAA && page(1, 0) == 0x55);
+    send({0x00, 0x2E, 0x27, 0x00, 1, 0x07, 7, 0x00, 0xFF, 0x2F});
+    lcd_ssd1306_scroll(&oled, 10000 * ms);
+    lcd_ssd1306_scroll(&oled, 10100 * ms);
+    check("only the chosen rows scroll", page(0, 0) == 0xAA);
+    send({0x00, 0x2E, 0xA3, 0, 64, 0x2A, 0x00, 0, 0x00, 7, 1, 0x2F});
+    lcd_ssd1306_scroll(&oled, 20000 * ms);
+    lcd_ssd1306_scroll(&oled, 20100 * ms);
+    check("to the left and up at once", page(126, 0) == 0x2A && page(127, 0) == 0x15 && page(126, 7) == 0x80);
+    send({0x00, 0x2E});
+    lcd_ssd1306_scroll(&oled, 30000 * ms);
+    check("and it stops", page(126, 0) == 0xAA);
+
     start();
     send({0x40, 0x01});
     check("the first dot is at the top left", page(0, 0) == 0x01);

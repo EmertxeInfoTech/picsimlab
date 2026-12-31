@@ -1,0 +1,112 @@
+// What an MPU6050 measures while it is held in some way, and turned. Build:
+// g++ -std=c++17 -I<folder that has picsim/> tests/jumper/test_mpu.cc src/devices/{sen_mpu6050,bitbang_i2c}.cc (on a Mac with -Wl,-undefined,dynamic_lookup)
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <vector>
+#include "../../src/devices/sen_mpu6050.h"
+
+int ioupdated;  // of the board library
+static mpu6050_t mpu;
+static uint64_t now = 0;  // ns
+static uint64_t clock_ns(void) { return now; }
+static int failed;
+static void check(const char* what, bool good) {
+    if (!good) {
+        printf("FAILED: %s\n", what);
+        failed++;
+    }
+}
+
+static int bus(int scl, int sda) { return mpu6050_io_I2C(&mpu, scl, sda); }
+static void begin(void) { bus(1, 1), bus(1, 0), bus(0, 0); }
+static void end(void) { bus(0, 0), bus(1, 0), bus(1, 1); }
+static bool put(int byte) {
+    for (int bit = 7; bit >= 0; bit--) {
+        const int sda = (byte >> bit) & 1;
+        bus(0, sda), bus(1, sda), bus(0, sda);
+    }
+    bus(0, 1);
+    const bool heard = !bus(1, 1);
+    bus(0, 1);
+    return heard;
+}
+static int get(bool more) {
+    int byte = 0;
+    for (int bit = 0; bit < 8; bit++) {
+        const int sda = bus(0, 1);
+        bus(1, sda);
+        byte = byte << 1 | sda;
+        bus(0, sda);
+    }
+    bus(0, !more), bus(1, !more), bus(0, !more);
+    return byte;
+}
+static void write(int address, int value) { begin(), put(0xD0), put(address), put(value), end(); }
+static std::vector<int> read(int address, int count) {
+    begin(), put(0xD0), put(address), end();
+    begin(), put(0xD1);
+    std::vector<int> bytes;
+    for (int i = 0; i < count; i++) bytes.push_back(get(i < count - 1));
+    end();
+    return bytes;
+}
+struct sample { double a[3], degrees, w[3]; };
+static sample measure(double g = 16384, double dps = 131) {
+    const std::vector<int> b = read(0x3B, 14);
+    double v[7];
+    for (int i = 0; i < 7; i++) v[i] = (short)(b[2 * i] << 8 | b[2 * i + 1]);
+    return {{v[0] / g, v[1] / g, v[2] / g}, v[3] / 340 + 36.53, {v[4] / dps, v[5] / dps, v[6] / dps}};
+}
+static bool near(double a, double b, double by = 0.002) { return fabs(a - b) < by; }
+static void hold(double x, double y, double z) {
+    const double degrees[3] = {x, y, z};
+    mpu6050_hold(&mpu, degrees, clock_ns);
+}
+static const uint64_t ms = 1000000;
+
+int main(void) {
+    mpu6050_init(&mpu);
+    hold(0, 0, 0);
+    check("it says who it is", read(0x75, 1)[0] == 0x68);
+    sample s = measure();
+    check("asleep it measures nothing", s.a[2] == 0 && s.w[0] == 0);
+    write(0x6B, 0);
+    s = measure();
+    check("flat: 1 g upwards, and still", near(s.a[0], 0) && near(s.a[1], 0) && near(s.a[2], 1) && s.w[0] == 0 && near(s.degrees, 25, 0.1));
+
+    // Turned while the program measures every 5 ms. What the gyroscope says adds up to the angle.
+    hold(30, 0, 0);
+    double sum = 0, most = 0;
+    for (int i = 0; i < 600; i++) {
+        now += 5 * ms;
+        s = measure();
+        sum += s.w[0] * 0.005;
+        most = fmax(most, s.w[0]);
+    }
+    check("the gyroscope adds up to 30 degrees", near(sum, 30, 0.6));
+    check("it turns as a hand does, in the smallest range", most > 40 && most < 250);
+    check("then it is still, and tipped", s.w[0] == 0 && near(s.a[1], 0.5) && near(s.a[2], sqrt(0.75)));
+    check("the angle can be worked out", near(atan2(s.a[1], s.a[2]) * 180 / M_PI, 30, 0.1));
+
+    hold(30, -40, 0);
+    now += 5000 * ms;
+    s = measure();
+    check("round Y as well", near(atan2(-s.a[0], hypot(s.a[1], s.a[2])) * 180 / M_PI, -40, 0.1) && near(atan2(s.a[1], s.a[2]) * 180 / M_PI, 30, 0.1));
+    hold(0, 0, 0), now += 5000 * ms, measure();
+    hold(0, 0, 90), now += 100 * ms;
+    s = measure();
+    check("round Z only the gyroscope sees it", s.w[2] > 40 && near(s.a[2], 1) && s.w[0] == 0);
+    now += 5000 * ms;
+
+    write(0x1C, 0x10), write(0x1B, 0x18);  // 8 g and 2000 degrees a second
+    check("in other ranges", near(measure(4096, 16.4).a[2], 1));
+    write(0x3F, 0x12), write(0x75, 0);
+    check("what is measured can't be written", near(measure(4096, 16.4).a[2], 1) && read(0x75, 1)[0] == 0x68);
+    write(0xF0, 0x55);
+    check("nothing is outside its memory", read(0xF0, 3) == std::vector<int>({0, 0, 0}));
+    write(0x6B, 0x80);
+    check("a reset puts it to sleep, in the first range", read(0x6B, 1)[0] == 0x40 && read(0x1C, 1)[0] == 0 && measure().a[2] == 0);
+    printf(failed ? "test_mpu: %i FAILED\n" : "test_mpu: all passed\n", failed);
+    return failed != 0;
+}

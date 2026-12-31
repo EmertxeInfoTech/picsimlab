@@ -50,6 +50,7 @@
 #include "jumper_wave.h"
 #include "../devices/lcd_hd44780.h"
 #include "../devices/lcd_ssd1306.h"
+#include "../parts/input_MPU6050.h"
 #include "spareparts.h"
 #include "picsimlab.h"
 
@@ -730,7 +731,7 @@ static bool trace_reply(board* Board, const char* args, std::string& reply) {
 }
 
 // The controller of a part with a display, or NULL.
-static const void* display_of(part* Part) {
+static void* display_of(part* Part) {
     for (unsigned int i = 0; i < Part->GetOutputCount(); i++) {
         if (!strcmp(Part->GetOutput(i)->name, "DS_LCD")) {
             return Part->GetOutput(i)->status;
@@ -743,21 +744,46 @@ static const void* display_of(part* Part) {
 static bool oled_reply(const char* args, std::string& reply) {
     int number;
     char extra;
+    uint64_t now;
+    {
+        std::unique_ptr<chip_lock_t> hold(jumper_avr ? new chip_lock_t : NULL);  // its time isn't safe to read otherwise
+        now = chip_now();
+    }
     std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
     if (sscanf(args, "%i %c", &number, &extra) != 1 || number < 0 || number >= (int)SpareParts.GetCount() ||
         SpareParts.GetPart(number)->GetName() != "LCD ssd1306") {
         return false;
     }
-    const lcd_ssd1306_t* oled = (const lcd_ssd1306_t*)display_of(SpareParts.GetPart(number));
+    lcd_ssd1306_t* oled = (lcd_ssd1306_t*)display_of(SpareParts.GetPart(number));
     if (!oled) {
         return false;
     }
     unsigned char dots[1024];
+    lcd_ssd1306_scroll(oled, now);
     lcd_ssd1306_dots(oled, dots);
     reply = format("oled on=%llu ", oled->on) + format("contrast=%llu ", oled->contrast);
     for (unsigned char bits : dots) {
         reply += format("%02llx", bits);
     }
+    return true;
+}
+
+// "tilt 0 30 0 -45" turns an MPU6050 round X, Y and Z, in degrees.
+static bool tilt_reply(const char* args) {
+    int number;
+    double degrees[3];
+    char extra;
+    std::unique_ptr<chip_lock_t> chip(jumper_avr ? new chip_lock_t : NULL);  // its time isn't safe to read otherwise
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    if (sscanf(args, "%i %lf %lf %lf %c", &number, &degrees[0], &degrees[1], &degrees[2], &extra) != 4 || number < 0 ||
+        number >= (int)SpareParts.GetCount()) {
+        return false;
+    }
+    cpart_MPU6050* sensor = dynamic_cast<cpart_MPU6050*>(SpareParts.GetPart(number));
+    if (!sensor) {
+        return false;
+    }
+    mpu6050_hold(sensor->Sensor(), degrees, chip_now);
     return true;
 }
 
@@ -933,6 +959,9 @@ bool jumper_command(const char* command, std::string& reply) {
     }
     if (!strncmp(command, "trace ", 6)) {
         return trace_reply(Board, command + 6, reply);
+    }
+    if (!strncmp(command, "tilt ", 5)) {
+        return tilt_reply(command + 5);
     }
     if (!strncmp(command, "oled ", 5)) {
         return oled_reply(command + 5, reply);
