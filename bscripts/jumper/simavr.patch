@@ -322,3 +322,19 @@ index 8e99857..3092295 100644
  } avr_timer_t;
  
  void avr_timer_init(avr_t * avr, avr_timer_t * port);
+diff --git a/simavr/sim/sim_interrupts.c b/simavr/sim/sim_interrupts.c
+index b33aad3..92e06a3 100644
+--- a/simavr/sim/sim_interrupts.c
++++ b/simavr/sim/sim_interrupts.c
+@@ -264,8 +264,9 @@ avr_service_interrupts(
+ 
+ 	// now move the one at the front of the fifo in the slot of
+ 	// the one we service
+-	table->pending.buffer[(table->pending.read + mini) % avr_int_pending_fifo_size] =
+-			avr_int_pending_read(&table->pending);
++	// (in two steps: reading moves the front, and C doesn't say which side of an assignment comes first)
++	int slot = (table->pending.read + mini) % avr_int_pending_fifo_size;
++	table->pending.buffer[slot] = avr_int_pending_read(&table->pending);
+ 	avr_raise_irq(avr->interrupts.irq + AVR_INT_IRQ_PENDING,
+ 			avr_has_pending_interrupts(avr));
+ 
