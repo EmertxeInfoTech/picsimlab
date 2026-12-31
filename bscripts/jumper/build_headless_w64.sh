@@ -31,17 +31,19 @@ git -C "$WORK/nogui" apply "$SOURCE/bscripts/jumper/lxrad_nogui-windows.patch"
 make -s -C "$WORK/nogui/lib" -j"$(nproc)" liblxrad_NOGUI.a CC=x86_64-w64-mingw32-g++-posix AR=x86_64-w64-mingw32-ar \
     CFLAGS="-O2 -D_LX_NOGUI -D_REENTRANT -D_WIN_ -D_USE_MATH_DEFINES -include ../include/win_compat.h -std=c++17 -I$WORK/deps/dev_w64/include"
 
-# The author's library has simavr without our fix to its timers. This file goes before the one in the library, which is
-# possible because the fix doesn't change the size of anything that the others use.
+# The author's library has simavr without our fixes to its timers and ports. These files go before those in the library, which is
+# possible because the fixes don't change the size of anything that the others use.
 git clone -q "$SIMAVR_URL" "$WORK/simavr"
 git -C "$WORK/simavr" checkout -q "$SIMAVR_COMMIT"
 git -C "$WORK/simavr" apply "$SOURCE/bscripts/jumper/simavr.patch"
-x86_64-w64-mingw32-gcc-posix -O2 -std=gnu99 -I"$WORK/simavr/simavr/sim" -c "$WORK/simavr/simavr/sim/avr_timer.c" -o "$WORK/avr_timer.o"
+for file in avr_timer avr_ioport; do
+    x86_64-w64-mingw32-gcc-posix -O2 -std=gnu99 -I"$WORK/simavr/simavr/sim" -c "$WORK/simavr/simavr/sim/$file.c" -o "$WORK/$file.o"
+done
 
 # Build in a copy, so object files never land in the source tree.
 mkdir "$WORK/engine"
 cp -r "$SOURCE/src" "$SOURCE/VERSION" "$WORK/engine/"
-make -C "$WORK/engine/src" -f Makefile.headless_w64 -j"$(nproc)" PKG=JUMPER DEPS="$WORK/deps" NOGUI="$WORK/nogui" SIMAVR_TIMER="$WORK/avr_timer.o"
+make -C "$WORK/engine/src" -f Makefile.headless_w64 -j"$(nproc)" PKG=JUMPER DEPS="$WORK/deps" NOGUI="$WORK/nogui" SIMAVR_FIXED="$WORK/avr_timer.o $WORK/avr_ioport.o"
 
 rm -rf "${OUT:?}"/*
 cp "$WORK/engine/src/picsimlab_headless.exe" "$OUT/"

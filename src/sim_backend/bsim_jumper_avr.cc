@@ -29,9 +29,24 @@ avr_t* jumper_avr = NULL;
 uint64_t jumper_avr_cycles = 0;
 bool jumper_avr_dirty = true;
 
+// One bit for each analogue pin that the program has measured since the last reset. Which one is selected says little:
+// Arduino's own start-up code turns the ADC on with A0 selected, in every sketch.
+static uint8_t measured = 0;
+
 // Registers, by their address in RAM.
 enum { PINB_ = 0x23, MCUCR_ = 0x55, ADMUX_ = 0x7C, ADCSRA_ = 0x7A, UCSR0B_ = 0xC1 };
 enum { RXD = 2, TXD = 3 };
+
+void jumper_avr_measured(void) {
+    const int channel = jumper_avr->data[ADMUX_] & 15;
+    if (channel < 6) {
+        measured |= 1 << channel;
+    }
+}
+
+void jumper_avr_forget(void) {
+    measured = 0;
+}
 
 uint64_t jumper_avr_now(void) {
     return (uint64_t)(jumper_avr_cycles * (1e9 / jumper_avr->frequency));
@@ -84,5 +99,5 @@ char jumper_avr_pull(int pin) {
     if (set && !(data[MCUCR_] & 1 << 4)) {
         return 'u';
     }
-    return port == 1 && data[ADCSRA_] & 1 << 7 && (data[ADMUX_] & 15) == bit ? 'a' : 'f';
+    return port == 1 && data[ADCSRA_] & 1 << 7 && measured >> bit & 1 ? 'a' : 'f';
 }

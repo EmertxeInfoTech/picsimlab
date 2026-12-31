@@ -40,6 +40,10 @@ extern uint64_t jumper_avr_cycles;
 // Something may have changed what the inputs read.
 extern bool jumper_avr_dirty;
 
+// The program measures the pin that is selected now. Which ones it has measured is forgotten with a reset.
+void jumper_avr_measured(void);
+void jumper_avr_forget(void);
+
 uint64_t jumper_avr_now(void);  // in ns
 
 // Whether the pin can be an input or output of the program. The crystal and RESET can't.

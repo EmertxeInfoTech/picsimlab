@@ -338,8 +338,8 @@ int bsim_simavr::MInit(const char* processor, const char* fname, float freq) {
         extintreg = EIMSK;
     } else if (((std::string(avr->mmcu).compare("atmega328p") == 0)) ||
                ((std::string(avr->mmcu).compare("atmega328") == 0))) {
-        // The bootloader at 0x3800, if there is one. Without it the program begins at once.
-        avr->reset_pc = avr->flash[0x7000] == 0xFF && avr->flash[0x7001] == 0xFF ? 0 : 0x07000;
+        // The bootloader at 0x3800. Jumper has none, and a large program may well have something there.
+        avr->reset_pc = getenv("JUMPER_PORT") ? 0 : 0x07000;
         jumper_avr = pkg == PDIP ? avr : NULL;
         usart_count = 1;
         UCSR_base[0] = UCSR0A;
@@ -431,6 +431,11 @@ int bsim_simavr::MInit(const char* processor, const char* fname, float freq) {
         if (portIrq) {
             avr_irq_register_notify(portIrq, port_hook, NULL);
         }
+    }
+
+    avr_irq_t* adcIrq = jumper_avr ? avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_OUT_TRIGGER) : NULL;
+    if (adcIrq) {
+        avr_irq_register_notify(adcIrq, [](avr_irq_t*, uint32_t, void*) { jumper_avr_measured(); }, NULL);
     }
 
     // Jumper is the serial port itself, and must not open one of the computer's.
@@ -1593,6 +1598,7 @@ int bsim_simavr::MReset(int flags) {
     }
     if (jumper_avr) {
         jumper_uart_reset();
+        jumper_avr_forget();
     }
     avr_reset(avr);
     // simavr passes on a direction only if it is another than the last one, so that has to start again too.

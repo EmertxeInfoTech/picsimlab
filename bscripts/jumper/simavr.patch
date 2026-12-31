@@ -1,5 +1,59 @@
+diff --git a/simavr/sim/avr_ioport.c b/simavr/sim/avr_ioport.c
+index 2285196..3a0ca3b 100644
+--- a/simavr/sim/avr_ioport.c
++++ b/simavr/sim/avr_ioport.c
+@@ -24,6 +24,17 @@
+ 
+ #define D(_w)
+ 
++static uint8_t
++avr_ioport_taken(
++		avr_ioport_t * p)
++{
++	uint8_t taken = 0;
++	for (int i = 0; i < 8; i++)
++		if (p->io.irq[i].flags & AVR_IOPORT_IRQ_TAKEN)
++			taken |= 1 << i;
++	return taken;
++}
++
+ static uint8_t
+ avr_ioport_read(
+ 		struct avr_t * avr,
+@@ -31,7 +42,7 @@ avr_ioport_read(
+ 		void * param)
+ {
+ 	avr_ioport_t * p = (avr_ioport_t *)param;
+-	uint8_t ddr = avr->data[p->r_ddr];
++	uint8_t ddr = avr->data[p->r_ddr] & ~avr_ioport_taken(p);
+ 	uint8_t v = (avr->data[p->r_pin] & ~ddr) | (avr->data[p->r_port] & ddr);
+ 	avr->data[addr] = v;
+ 	// made to trigger potential watchpoints
+@@ -47,7 +58,7 @@ avr_ioport_update_irqs(
+ 		avr_ioport_t * p)
+ {
+ 	avr_t * avr = p->io.avr;
+-	uint8_t ddr = avr->data[p->r_ddr];
++	uint8_t ddr = avr->data[p->r_ddr] & ~avr_ioport_taken(p);
+ 	// Set the PORT value if the pin is marked as output
+ 	// otherwise, if there is an 'external' pullup, set it
+ 	// otherwise, if the PORT pin was 1 to indicate an
+diff --git a/simavr/sim/avr_ioport.h b/simavr/sim/avr_ioport.h
+index 5734df8..78592b4 100644
+--- a/simavr/sim/avr_ioport.h
++++ b/simavr/sim/avr_ioport.h
+@@ -41,6 +41,9 @@ enum {
+ 
+ #define AVR_IOPORT_OUTPUT 0x100
+ 
++// A flag of a pin's irq: a timer drives the pin, and the PORT register doesn't.
++#define AVR_IOPORT_IRQ_TAKEN (1 << 7)
++
+ // add port name (uppercase) to get the real IRQ
+ #define AVR_IOCTL_IOPORT_GETIRQ(_name) AVR_IOCTL_DEF('i','o','g',(_name))
+ 
 diff --git a/simavr/sim/avr_timer.c b/simavr/sim/avr_timer.c
-index 98dfbe0..3b00a84 100644
+index 98dfbe0..be3bdcf 100644
 --- a/simavr/sim/avr_timer.c
 +++ b/simavr/sim/avr_timer.c
 @@ -70,6 +70,65 @@ _timer_get_icr(
@@ -194,7 +248,46 @@ index 98dfbe0..3b00a84 100644
  	switch (timer->wgm_op_mode_kind) {
  		case avr_timer_wgm_normal:
  			avr_timer_reconfigure(timer, 0);
-@@ -695,6 +820,14 @@ avr_timer_write(
+@@ -644,6 +769,30 @@ avr_timer_write_ocr(
+ 	}
+ }
+ 
++// A pin that a comparator sets and clears no longer follows its PORT register, until the program disconnects it.
++// In toggle mode simavr changes the PORT register itself.
++static void
++avr_timer_take_pins(
++		avr_timer_t * p,
++		int release)
++{
++	avr_t * avr = p->io.avr;
++	for (int compi = 0; compi < AVR_TIMER_COMP_COUNT; compi++) {
++		avr_regbit_t pin = p->comp[compi].com_pin;
++		avr_ioport_getirq_t req = { .bit = pin };
++		if (!pin.reg || avr_ioctl(avr, AVR_IOCTL_IOPORT_GETIRQ_REGBIT, &req) <= 0)
++			continue;
++		uint8_t mode = avr_regbit_get(avr, p->comp[compi].com);
++		int take = !release && (mode == avr_timer_com_clear || mode == avr_timer_com_set);
++		int taken = !!(req.irq[0]->flags & AVR_IOPORT_IRQ_TAKEN);
++		if (take == taken)
++			continue;
++		req.irq[0]->flags ^= AVR_IOPORT_IRQ_TAKEN;
++		if (taken && !release)
++			avr->io[AVR_DATA_TO_IO(pin.reg)].w.c(avr, pin.reg, avr->data[pin.reg], avr->io[AVR_DATA_TO_IO(pin.reg)].w.param);
++	}
++}
++
+ static void
+ avr_timer_write(
+ 		struct avr_t * avr,
+@@ -658,6 +807,7 @@ avr_timer_write(
+ 	uint8_t mode = avr_regbit_get_array(avr, p->wgm, ARRAY_SIZE(p->wgm));
+ 
+ 	avr_core_watch_write(avr, addr, v);
++	avr_timer_take_pins(p, 0);
+ 
+ 	uint8_t new_as2 = avr_regbit_get(avr, p->as2);
+ 	uint8_t new_cs = avr_regbit_get_array(avr, p->cs, ARRAY_SIZE(p->cs));
+@@ -695,6 +845,14 @@ avr_timer_write(
  
  	/* mode */
  		p->mode = p->wgm_op[new_mode];
@@ -209,6 +302,14 @@ index 98dfbe0..3b00a84 100644
  		p->wgm_op_mode_kind = p->mode.kind;
  		p->wgm_op_mode_size = (1 << p->mode.size) - 1;
  
+@@ -817,6 +975,7 @@ avr_timer_reset(
+ {
+ 	avr_timer_t * p = (avr_timer_t *)port;
+ 	avr_timer_cancel_all_cycle_timers(p->io.avr, p, 0);
++	avr_timer_take_pins(p, 1);
+ 
+ 	// check to see if the comparators have a pin output. If they do,
+ 	// (try) to get the ioport corresponding IRQ and connect them
 diff --git a/simavr/sim/avr_timer.h b/simavr/sim/avr_timer.h
 index 8e99857..3092295 100644
 --- a/simavr/sim/avr_timer.h
