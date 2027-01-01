@@ -33,6 +33,8 @@
 #include <emscripten.h>
 #endif
 
+#define WRITE_MS 5  // as long as it may take, so that a program which waits too little is found out
+
 /* inputs */
 enum { I_LOAD, I_SAVE, I_VIEW };
 
@@ -60,6 +62,10 @@ cpart_MI2C_24CXXX::cpart_MI2C_24CXXX(const unsigned x, const unsigned y, const c
 
     mi2c_init(&mi2c, kbits);
     mi2c_rst(&mi2c);
+    wp_pin = 0;
+    TimerID = pboard->TimerRegister_ms(WRITE_MS, Written, this);
+    pboard->TimerSetState(TimerID, 0);
+    mi2c.slow = 1;
 
     input_pins[0] = 0;
     input_pins[1] = 0;
@@ -86,11 +92,18 @@ cpart_MI2C_24CXXX::cpart_MI2C_24CXXX(const unsigned x, const unsigned y, const c
 }
 
 cpart_MI2C_24CXXX::~cpart_MI2C_24CXXX(void) {
+    pboard->TimerUnregister(TimerID);
     mi2c_end(&mi2c);
 
     SpareParts.CanvasCmd({.partn = id, .cmd = CC_FREEBITMAP, .FreeBitmap{BitmapId}});
     SpareParts.CanvasCmd({.partn = id, .cmd = CC_DESTROY});
     unlink(f_mi2c_tmp_name);
+}
+
+void cpart_MI2C_24CXXX::Written(void* arg) {
+    cpart_MI2C_24CXXX* memory = (cpart_MI2C_24CXXX*)arg;
+    memory->pboard->TimerSetState(memory->TimerID, 0);
+    mi2c_written(&memory->mi2c);
 }
 
 void cpart_MI2C_24CXXX::DrawOutput(const unsigned int i) {
@@ -186,7 +199,7 @@ std::string cpart_MI2C_24CXXX::WritePreferences(void) {
     char prefs[256];
 
     snprintf(prefs, sizeof(prefs), "%hhu,%hhu,%hhu,%hhu,%hhu,%u,%s", input_pins[0], input_pins[1], input_pins[2], input_pins[3],
-            input_pins[4], kbits, f_mi2c_name);
+            input_pins[4], kbits, wp_pin ? std::to_string(wp_pin).c_str() : f_mi2c_name);
 
     if (f_mi2c_name[0] != '*') {
         FILE* fout;
@@ -206,9 +219,17 @@ int cpart_MI2C_24CXXX::ReadPreferences(std::string value) {
     int ret = sscanf(value.c_str(), "%hhu,%hhu,%hhu,%hhu,%hhu,%u,%[^\r\n]", &input_pins[0], &input_pins[1],
                      &input_pins[2], &input_pins[3], &input_pins[4], &kbits, f_mi2c_name);
 
+    // Only a number in place of the file is the pin for WP, or 0 for none.
+    wp_pin = 0;
+    if (f_mi2c_name[0] && strspn(f_mi2c_name, "0123456789") == strlen(f_mi2c_name)) {
+        wp_pin = atoi(f_mi2c_name);
+        strcpy(f_mi2c_name, "*");
+    }
+
     mi2c_end(&mi2c);
     mi2c_init(&mi2c, kbits);
     mi2c_rst(&mi2c);
+    mi2c.slow = 1;
 
     if (f_mi2c_name[0] != '*') {
         FILE* fout;
@@ -252,6 +273,7 @@ void cpart_MI2C_24CXXX::ReadPropertiesWindow(void) {
         mi2c_end(&mi2c);
         mi2c_init(&mi2c, kbits);
         mi2c_rst(&mi2c);
+        mi2c.slow = 1;
         f_mi2c_name[0] = '*';
         f_mi2c_name[1] = 0;
     }
@@ -279,6 +301,7 @@ void cpart_MI2C_24CXXX::PreProcess(void) {
     }
 
     mi2c_set_addr(&mi2c, addr);
+    mi2c.protect = wp_pin && ppins[wp_pin - 1].value;
 
     if (input_pins[3] > 0) {
         SpareParts.ResetPullupBus(input_pins[3] - 1);
@@ -288,9 +311,14 @@ void cpart_MI2C_24CXXX::PreProcess(void) {
 void cpart_MI2C_24CXXX::Process(void) {
     const picpin* ppins = SpareParts.GetPinsValues();
 
-    if ((input_pins[3] > 0) && (input_pins[4] > 0))
+    if ((input_pins[3] > 0) && (input_pins[4] > 0)) {
+        const unsigned char busy = mi2c.busy;
         SpareParts.SetPullupBus(input_pins[3] - 1,
                                 mi2c_io(&mi2c, ppins[input_pins[4] - 1].value, ppins[input_pins[3] - 1].value));
+        if (mi2c.busy && !busy) {
+            pboard->TimerSetState(TimerID, 1);
+        }
+    }
 }
 
 void cpart_MI2C_24CXXX::OnMouseButtonPress(unsigned int inputId, unsigned int button, unsigned int x, unsigned int y,

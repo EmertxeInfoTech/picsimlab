@@ -54,10 +54,15 @@ public:
     unsigned short GetInputId(char* name) override;
     unsigned short GetOutputId(char* name) override;
 
+    mi2c_t* Memory(void) { return &mi2c; }
+
 private:
+    static void Written(void* arg);
     unsigned char input_pins[5];
     mi2c_t mi2c;
     int kbits;
+    unsigned char wp_pin;
+    int TimerID;
     char f_mi2c_name[200];
     char f_mi2c_tmp_name[200];
     FILE* f_mi2c;

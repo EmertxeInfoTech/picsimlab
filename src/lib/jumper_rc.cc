@@ -52,6 +52,7 @@
 #include "../devices/lcd_ssd1306.h"
 #include "../parts/input_MPU6050.h"
 #include "../parts/other_RTC_ds1307.h"
+#include "../parts/other_MI2C_24CXXX.h"
 #include "spareparts.h"
 #include "picsimlab.h"
 
@@ -880,6 +881,55 @@ static bool clock_reply(const char* args, std::string& reply) {
     return true;
 }
 
+// "memory 0" says which pages of 256 bytes in a 24Cxx aren't empty, "memory 0 2" gives page 2 in hexadecimal, and
+// "memory 0 2 00ff..." puts it there.
+static bool memory_reply(const char* args, std::string& reply) {
+    const unsigned int size = 256;
+    int number, page = -1, used = 0, after = 0;
+    std::unique_ptr<chip_lock_t> chip(jumper_avr ? new chip_lock_t : NULL);
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    if (sscanf(args, "%i %n", &number, &used) != 1 || number < 0 || number >= (int)SpareParts.GetCount()) {
+        return false;
+    }
+    cpart_MI2C_24CXXX* part = dynamic_cast<cpart_MI2C_24CXXX*>(SpareParts.GetPart(number));
+    if (!part) {
+        return false;
+    }
+    mi2c_t* memory = part->Memory();
+    const int pages = (memory->SIZE + size - 1) / size;
+    if (!args[used]) {
+        reply = "pages=";
+        for (int i = 0; i < pages; i++) {
+            const unsigned char* from = memory->data + i * size;
+            const unsigned char* to = memory->data + std::min((i + 1) * size, memory->SIZE);
+            if (std::any_of(from, to, [](unsigned char byte) { return byte != 0xFF; })) {
+                reply += format(reply.back() == '=' ? "%llu" : ",%llu", i);
+            }
+        }
+        return true;
+    }
+    if (sscanf(args + used, "%i %n", &page, &after) != 1 || page < 0 || page >= pages || memory->SIZE < size) {
+        return false;
+    }
+    unsigned char* data = memory->data + page * size;
+    const char* hex = args + used + after;
+    if (!*hex) {
+        reply = "page=";
+        for (unsigned int i = 0; i < size; i++) {
+            reply += format("%02llx", data[i]);
+        }
+        return true;
+    }
+    if (strlen(hex) != 2 * size || strspn(hex, "0123456789abcdef") != 2 * size) {
+        return false;
+    }
+    for (unsigned int i = 0; i < size; i++) {
+        const char pair[3] = {hex[2 * i], hex[2 * i + 1], 0};
+        data[i] = strtoul(pair, NULL, 16);
+    }
+    return true;
+}
+
 static bool lcd_reply(const char* args, std::string& reply) {
     int number, light = 0;
     char extra;
@@ -1061,6 +1111,9 @@ bool jumper_command(const char* command, std::string& reply) {
     }
     if (!strncmp(command, "play ", 5)) {
         return play_reply(command + 5, reply);
+    }
+    if (!strncmp(command, "memory ", 7)) {
+        return memory_reply(command + 7, reply);
     }
     if (!strncmp(command, "clock ", 6)) {
         return clock_reply(command + 6, reply);

@@ -34,6 +34,13 @@ typedef struct {
     unsigned char* data;
     unsigned short addr;
 
+    unsigned char own_addr;   // on the bus
+    unsigned char page[128];  // what this message writes, and where in the page that is
+    unsigned char given[128];
+    unsigned char any;
+    unsigned char protect;  // WP is high
+    unsigned char slow;     // it needs time to write, until mi2c_written()
+    unsigned char busy;     // and is doing that
 } mi2c_t;
 
 void mi2c_init_null(mi2c_t* mem);
@@ -41,5 +48,8 @@ void mi2c_rst(mi2c_t* mem);
 void mi2c_init(mi2c_t* mem, int sizekbits);
 void mi2c_end(mi2c_t* mem);
 void mi2c_set_addr(mi2c_t* mem, unsigned char addr);
+
+// Its write time is over.
+void mi2c_written(mi2c_t* mem);
 
 unsigned char mi2c_io(mi2c_t* mem, unsigned char scl, unsigned char sda);

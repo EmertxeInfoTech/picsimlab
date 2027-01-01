@@ -34,25 +34,61 @@
     } else      \
         printf
 
+#define NOWHERE 0xFF  // no message has this address
+
 void mi2c_set_addr(mi2c_t* mem, unsigned char addr) {
     if (mem->SIZE >= 4096) {
-        bitbang_i2c_set_addr(&mem->bb_i2c, addr);
+        mem->own_addr = addr;
     }
+    bitbang_i2c_set_addr(&mem->bb_i2c, mem->busy ? NOWHERE : mem->own_addr);
+}
+
+void mi2c_written(mi2c_t* mem) {
+    mem->busy = 0;
+    mi2c_set_addr(mem, mem->own_addr);
+}
+
+// So many bytes can be written in one message.
+static unsigned int page_size(const mi2c_t* mem) {
+    return mem->SIZE <= 256 ? 8 : mem->SIZE <= 2048 ? 16 : mem->SIZE <= 8192 ? 32 : mem->SIZE <= 32768 ? 64 : 128;
+}
+
+// It only begins to write after the stop.
+static void keep(mi2c_t* mem) {
+    if (mem->any && !mem->protect) {
+        const unsigned int size = page_size(mem);
+        for (unsigned int i = 0; i < size; i++) {
+            if (mem->given[i]) {
+                mem->data[mem->addr / size * size + i] = mem->page[i];
+            }
+        }
+        mem->busy = mem->slow;
+        mi2c_set_addr(mem, mem->own_addr);
+    }
+}
+
+static void forget(mi2c_t* mem) {
+    mem->any = 0;
+    memset(mem->given, 0, sizeof(mem->given));
 }
 
 void mi2c_rst(mi2c_t* mem) {
     bitbang_i2c_rst(&mem->bb_i2c);
+    forget(mem);
 
     dprintf("mi2c rst\n");
 }
 
 void mi2c_init_null(mi2c_t* mem) {
-    mem->SIZE = 0;
+    memset(mem, 0, sizeof(*mem));
     mem->data = NULL;
 }
 
 void mi2c_init(mi2c_t* mem, int sizekbits) {
     mem->SIZE = sizekbits * 128;  //*1024/8
+    mem->own_addr = 0x50;
+    mem->addr = 0;
+    mem->busy = mem->slow = mem->protect = 0;
 
     if (mem->SIZE < 4096)
         mem->ADDRB = 1;
@@ -84,6 +120,13 @@ unsigned char mi2c_io(mi2c_t* mem, unsigned char scl, unsigned char sda) {
     unsigned char ret = bitbang_i2c_io(&mem->bb_i2c, scl, sda);
 
     switch (bitbang_i2c_get_status(&mem->bb_i2c)) {
+        case I2C_START:
+            forget(mem);
+            break;
+        case I2C_STOP:
+            keep(mem);
+            forget(mem);
+            break;
         case I2C_ADDR:
             if ((mem->bb_i2c.datar & 0x01) == 0x00) {
                 if (mem->ADDRB == 2)
@@ -112,21 +155,19 @@ unsigned char mi2c_io(mi2c_t* mem, unsigned char scl, unsigned char sda) {
             }
 
             if (mem->bb_i2c.byte > mem->ADDRB + 1) {
-                mem->data[mem->addr] = mem->bb_i2c.datar;
-                dprintf("write mem[%04X]=%02X\n", mem->addr, mem->bb_i2c.datar);
-                mem->addr++;
-                if (mem->addr >= mem->SIZE) {
-                    mem->addr -= mem->SIZE;
-                }
+                const unsigned int size = page_size(mem);
+                const unsigned int at = mem->addr % size;
+                mem->page[at] = mem->bb_i2c.datar;
+                mem->given[at] = mem->any = 1;
+                mem->addr = mem->addr - at + (at + 1) % size;
+            } else {
+                mem->addr %= mem->SIZE;
             }
             break;
         case I2C_DATAR:
             dprintf("mi2c read[%04X]=%02X\n", mem->addr, mem->data[mem->addr]);
             bitbang_i2c_send(&mem->bb_i2c, mem->data[mem->addr]);
-            mem->addr++;
-            if (mem->addr >= mem->SIZE) {
-                mem->addr -= mem->SIZE;
-            }
+            mem->addr = (mem->addr + 1) % mem->SIZE;
             break;
     }
 
