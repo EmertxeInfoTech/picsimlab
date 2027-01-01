@@ -99,6 +99,28 @@ int main(void) {
     check("round Z only the gyroscope sees it", s.w[2] > 40 && near(s.a[2], 1) && s.w[0] == 0);
     now += 5000 * ms;
 
+    // Round one of its own axes while it is tilted. Only that axis turns, although all three angles change.
+    write(0x1C, 0x00);
+    hold(0, 60, 0), now += 5000 * ms, measure();
+    const double cy = cos(M_PI / 3), sy = sin(M_PI / 3), cz = cos(M_PI / 6), sz = sin(M_PI / 6);
+    hold(atan2(sy * sz, cy) * 180 / M_PI, asin(sy * cz) * 180 / M_PI, atan2(sz, cy * cz) * 180 / M_PI);
+    double round_z = 0, others = 0;
+    for (int i = 0; i < 2000; i++) {
+        now += ms;
+        s = measure();
+        round_z += s.w[2] * 0.001, others = fmax(others, fmax(fabs(s.w[0]), fabs(s.w[1])));
+    }
+    check("round its own Z while it is tilted", near(round_z, 30, 0.6) && others < 0.5);
+
+    // Upside down, and on in the same direction.
+    hold(170, 0, 0), now += 5000 * ms, measure();
+    hold(-170, 0, 0), sum = 0;
+    for (int i = 0; i < 1000; i++) now += ms, sum += measure().w[0] * 0.001;
+    check("past upside down it takes the short way", near(sum, 20, 0.6));
+    hold(180, 0, 0), now += 5000 * ms;
+    check("upside down: 1 g downwards", near(measure().a[2], -1));
+    hold(0, 0, 90), now += 5000 * ms, measure();
+
     // In the hand: moved to the right by 5 cm and back, four times a second. It is still turned round Z by 90 degrees,
     // so its Y points to the left. In a range that is large enough.
     write(0x1C, 0x08);
@@ -138,6 +160,8 @@ int main(void) {
     }
     check("shaken: more than 1 g both ways, and then it rests", low < -1 && high > 1 && near(s.a[1], 0));
 
+    const double above[3] = {0, 0, 120};
+    mpu6050_move_to(&mpu, above, 800), now += 2000 * ms, measure();
     mpu6050_drop(&mpu);
     int weightless = 0;
     double hardest = 0;
@@ -149,6 +173,10 @@ int main(void) {
     }
     check("dropped: no weight for as long as a fall of one metre takes", weightless > 440 && weightless < 465);
     check("then it hits the table, and lies still", hardest > 3.9 && near(s.a[2], 1));
+    mpu6050_move_to(&mpu, home, 1);
+    most_felt = 0;
+    for (int i = 0; i < 300; i++) now += ms, most_felt = fmax(most_felt, fabs(measure(8192).a[2] - 1));
+    check("it is on the table then, and not where the hand was", most_felt < 0.01);
 
     write(0x1C, 0x10), write(0x1B, 0x18);  // 8 g and 2000 degrees a second
     check("in other ranges", near(measure(4096, 16.4).a[2], 1));

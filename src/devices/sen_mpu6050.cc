@@ -67,15 +67,27 @@ void mpu6050_end(mpu6050_t* mpu) {
     dprintf("mpu6050 end\n");
 }
 
+// First turned as b, and then as a.
+static void turned(const double a[4], const double b[4], double to[4]) {
+    const double w = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
+    const double x = a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2];
+    const double y = a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1];
+    const double z = a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0];
+    to[0] = w, to[1] = x, to[2] = y, to[3] = z;
+}
+
 void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(void)) {
+    double held[4] = {1, 0, 0, 0};
     for (int i = 0; i < 3; i++) {
-        mpu->held[i] = degrees[i];
-        if (!mpu->clock) {
-            mpu->angles[i] = degrees[i];
-            mpu->rates[i] = 0;
-        }
+        double axis[4] = {cos(degrees[i] * M_PI / 360), 0, 0, 0};
+        axis[i + 1] = sin(degrees[i] * M_PI / 360);
+        turned(axis, held, held);
     }
+    memcpy(mpu->held, held, sizeof(held));
     if (!mpu->clock) {
+        memcpy(mpu->angle, held, sizeof(held));
+        memset(mpu->rates, 0, sizeof(mpu->rates));
+        mpu->placed = false;
         memset(&mpu->regs[ACCEL_XOUT_H], 0, 14);  // it has measured nothing yet
         for (int i = 0; i < 3; i++) {
             mpu->wanted[i] = mpu->to[i] = mpu->going[i] = mpu->place[i] = mpu->speed[i] = mpu->push[i] = 0;
@@ -89,18 +101,54 @@ void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(voi
 void mpu6050_move_to(mpu6050_t* mpu, const double place[3], int ms) {
     for (int i = 0; i < 3; i++) {
         mpu->to[i] = place[i];
+        if (!mpu->placed) {
+            mpu->wanted[i] = mpu->going[i] = mpu->place[i] = place[i];  // it was there already
+        }
     }
+    mpu->placed = true;
     mpu->takes = ms > 0 ? ms : 1;
 }
 
 void mpu6050_drop(mpu6050_t* mpu) {
     mpu->falling = 1;
     mpu->shaking = 0;
+    const double table[3] = {0, 0, 0};
+    mpu6050_move_to(mpu, table, 1);  // while it falls, that isn't felt
 }
 
 void mpu6050_shake(mpu6050_t* mpu) {
     if (!mpu->falling) {
         mpu->shaking = 1;
+    }
+}
+
+// Turns it for a millisecond, in one piece and the short way round.
+static void mpu6050_turn(mpu6050_t* mpu) {
+    const double back[4] = {mpu->angle[0], -mpu->angle[1], -mpu->angle[2], -mpu->angle[3]};
+    double left[4];
+    turned(back, mpu->held, left);
+    const double size = sqrt(left[1] * left[1] + left[2] * left[2] + left[3] * left[3]);
+    const double degrees = 2 * atan2(size, fabs(left[0])) * 180 / M_PI, way = left[0] < 0 ? -1 : 1;
+    // It starts gently, slows down before the end, and stays below what the smallest range can measure.
+    double change[3], most = 0, fastest = 0;
+    for (int i = 0; i < 3; i++) {
+        change[i] = (size > 1e-12 ? way * left[i + 1] / size : 0) * fmin(200, degrees * 6) - mpu->rates[i];
+        most += change[i] * change[i], fastest += mpu->rates[i] * mpu->rates[i];
+    }
+    if (degrees < 0.01 && fastest < 4) {
+        memcpy(mpu->angle, mpu->held, sizeof(mpu->angle));
+        memset(mpu->rates, 0, sizeof(mpu->rates));
+        return;
+    }
+    double step[4] = {1, 0, 0, 0};
+    for (int i = 0; i < 3; i++) {
+        mpu->rates[i] += change[i] * fmin(1, 2 / fmax(sqrt(most), 1e-12));
+        step[i + 1] = mpu->rates[i] * M_PI / 360 / 1000;  // small enough to be its own sine
+    }
+    turned(mpu->angle, step, mpu->angle);
+    const double length = sqrt(mpu->angle[0] * mpu->angle[0] + mpu->angle[1] * mpu->angle[1] + mpu->angle[2] * mpu->angle[2] + mpu->angle[3] * mpu->angle[3]);
+    for (double& part : mpu->angle) {
+        part /= length;
     }
 }
 
@@ -149,17 +197,7 @@ static void mpu6050_move(mpu6050_t* mpu) {
         mpu->moved = now - 5000000000ULL;  // by then it has arrived
     }
     for (; now - mpu->moved >= 1000000; mpu->moved += 1000000) {
-        for (int i = 0; i < 3; i++) {
-            const double left = mpu->held[i] - mpu->angles[i];
-            // It starts gently, slows down before the end, and stays below what the smallest range can measure.
-            const double wanted = fmax(-200, fmin(200, left * 6));
-            mpu->rates[i] += fmax(-2, fmin(2, wanted - mpu->rates[i]));
-            if (fabs(left) < 0.01 && fabs(mpu->rates[i]) < 2) {
-                mpu->angles[i] = mpu->held[i];
-                mpu->rates[i] = 0;
-            }
-            mpu->angles[i] += mpu->rates[i] / 1000;
-        }
+        mpu6050_turn(mpu);
         mpu6050_push(mpu);
     }
 }
@@ -169,15 +207,13 @@ static void mpu6050_measure(mpu6050_t* mpu) {
     if (mpu->regs[PWR_MGMT_1] & 0x40) {
         return;  // asleep
     }
-    const double x = mpu->angles[0] * M_PI / 180, y = mpu->angles[1] * M_PI / 180;
-    const double* rates = mpu->rates;
-    const double z = mpu->angles[2] * M_PI / 180;
-    // At rest the table pushes it upwards with 1 g. Turned into its own directions, round Z, then Y, then X:
-    const double right = mpu->push[0] * cos(z) + mpu->push[1] * sin(z), back = mpu->push[1] * cos(z) - mpu->push[0] * sin(z);
-    const double up = mpu->push[2] + 1, over = right * sin(y) + up * cos(y);
-    mpu6050_set_accel(mpu, right * cos(y) - up * sin(y), back * cos(x) + over * sin(x), over * cos(x) - back * sin(x));
-    mpu6050_set_gyro(mpu, rates[0] - rates[2] * sin(y), rates[1] * cos(x) + rates[2] * sin(x) * cos(y),
-                     rates[2] * cos(x) * cos(y) - rates[1] * sin(x));
+    // At rest the table pushes it upwards with 1 g. Turned into its own directions:
+    const double back[4] = {mpu->angle[0], -mpu->angle[1], -mpu->angle[2], -mpu->angle[3]};
+    double push[4] = {0, mpu->push[0], mpu->push[1], mpu->push[2] + 1};
+    turned(back, push, push);
+    turned(push, mpu->angle, push);
+    mpu6050_set_accel(mpu, push[1], push[2], push[3]);
+    mpu6050_set_gyro(mpu, mpu->rates[0], mpu->rates[1], mpu->rates[2]);
     mpu6050_set_temp(mpu, 25);
     mpu->regs[INT_STATUS] = 1;  // there is something new
 }

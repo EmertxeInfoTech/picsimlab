@@ -35,11 +35,12 @@ typedef struct {
     // Only once mpu6050_hold has been called:
     uint64_t (*clock)(void);  // in ns, or NULL
     uint64_t moved;           // when its angles were worked out
-    double angles[3];         // round X, Y and Z, in degrees
-    double held[3];           // where it is being turned to
-    double rates[3];          // degrees/s
+    double angle[4];          // how it is turned, as a quaternion: w, and along X, Y and Z
+    double held[4];           // where it is being turned to
+    double rates[3];          // round its own X, Y and Z, in degrees/s
     double wanted[3], to[3], going[3], place[3], speed[3];  // of the hand it is in, in mm and mm/s
     int takes;                // for how many ms the hand is still on its way from wanted to to
+    bool placed;              // it is known where the hand is
     int falling, shaking;     // for how many ms it has been, or 0
     double push[3];           // what that does to it, in g: to the right, to the back and upwards
 } mpu6050_t;
