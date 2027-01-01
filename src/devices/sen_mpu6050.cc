@@ -76,18 +76,25 @@ static void turned(const double a[4], const double b[4], double to[4]) {
     to[0] = w, to[1] = x, to[2] = y, to[3] = z;
 }
 
-void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(void)) {
-    double held[4] = {1, 0, 0, 0};
+// Turned round X, then Y, then Z.
+static void turned_by(const double degrees[3], double to[4]) {
+    to[0] = 1, to[1] = to[2] = to[3] = 0;
     for (int i = 0; i < 3; i++) {
         double axis[4] = {cos(degrees[i] * M_PI / 360), 0, 0, 0};
         axis[i + 1] = sin(degrees[i] * M_PI / 360);
-        turned(axis, held, held);
+        turned(axis, to, to);
     }
+}
+
+void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(void)) {
+    double held[4];
+    turned_by(degrees, held);
     memcpy(mpu->held, held, sizeof(held));
     if (!mpu->clock) {
         memcpy(mpu->angle, held, sizeof(held));
         memset(mpu->rates, 0, sizeof(mpu->rates));
         mpu->placed = false;
+        mpu->movement.clear();
         memset(&mpu->regs[ACCEL_XOUT_H], 0, 14);  // it has measured nothing yet
         for (int i = 0; i < 3; i++) {
             mpu->wanted[i] = mpu->to[i] = mpu->going[i] = mpu->place[i] = mpu->speed[i] = mpu->push[i] = 0;
@@ -187,6 +194,36 @@ static void mpu6050_push(mpu6050_t* mpu) {
     }
 }
 
+static const size_t MOMENT = 10;  // ms from one to the next
+
+// How the body that it is fixed to is turned after so many ms of the movement, and what pushes it.
+static void body_at(const mpu6050_t* mpu, size_t ms, double push[3], double turn[4]) {
+    const size_t last = mpu->movement.size() / 6 - 1, at = ms / MOMENT < last ? ms / MOMENT : last;
+    const short* now = &mpu->movement[at * 6];
+    const short* next = &mpu->movement[(at < last ? at + 1 : last) * 6];
+    const double share = (ms % MOMENT) / (double)MOMENT;
+    double degrees[3];
+    for (int i = 0; i < 3; i++) {
+        push[i] = (now[i] + (next[i] - now[i]) * share) / 1000;
+        degrees[i] = (now[i + 3] + (next[i + 3] - now[i + 3]) * share) / 100;
+    }
+    turned_by(degrees, turn);
+}
+
+// From here on it is how it is without the movement, and is turned back by hand.
+static void mpu6050_act_end(mpu6050_t* mpu) {
+    double push[3], body[4];
+    body_at(mpu, mpu->played, push, body);
+    turned(body, mpu->angle, mpu->angle);
+    mpu->movement.clear();
+}
+
+static void mpu6050_act(mpu6050_t* mpu) {
+    if (!mpu->movement.empty() && ++mpu->played > (mpu->movement.size() / 6 - 1) * MOMENT) {
+        mpu6050_act_end(mpu);
+    }
+}
+
 // Works out where it is by now.
 static void mpu6050_move(mpu6050_t* mpu) {
     const uint64_t now = mpu->clock();
@@ -199,7 +236,22 @@ static void mpu6050_move(mpu6050_t* mpu) {
     for (; now - mpu->moved >= 1000000; mpu->moved += 1000000) {
         mpu6050_turn(mpu);
         mpu6050_push(mpu);
+        mpu6050_act(mpu);
     }
+}
+
+void mpu6050_play(mpu6050_t* mpu, const std::vector<short>& movement) {
+    mpu6050_move(mpu);
+    if (!mpu->movement.empty()) {
+        mpu6050_act_end(mpu);
+    }
+    mpu->movement = movement;
+    mpu->played = 0;
+}
+
+long mpu6050_played(mpu6050_t* mpu) {
+    mpu6050_move(mpu);
+    return mpu->movement.empty() ? -1 : (long)mpu->played;
 }
 
 static void mpu6050_measure(mpu6050_t* mpu) {
@@ -208,12 +260,30 @@ static void mpu6050_measure(mpu6050_t* mpu) {
         return;  // asleep
     }
     // At rest the table pushes it upwards with 1 g. Turned into its own directions:
-    const double back[4] = {mpu->angle[0], -mpu->angle[1], -mpu->angle[2], -mpu->angle[3]};
-    double push[4] = {0, mpu->push[0], mpu->push[1], mpu->push[2] + 1};
+    double angle[4], rates[3] = {mpu->rates[0], mpu->rates[1], mpu->rates[2]}, push[4] = {0, mpu->push[0], mpu->push[1], mpu->push[2] + 1};
+    memcpy(angle, mpu->angle, sizeof(angle));
+    if (!mpu->movement.empty()) {
+        double more[3], body[4], next[4], soon[3];
+        body_at(mpu, mpu->played, more, body);
+        body_at(mpu, mpu->played + 1, soon, next);
+        // The small turn of the next millisecond, first as the body sees it and then as the sensor does.
+        double small[4];
+        const double unturned[4] = {body[0], -body[1], -body[2], -body[3]};
+        const double out[4] = {mpu->angle[0], -mpu->angle[1], -mpu->angle[2], -mpu->angle[3]};
+        turned(unturned, next, small);
+        turned(out, small, small);
+        turned(small, mpu->angle, small);
+        for (int i = 0; i < 3; i++) {
+            push[i + 1] += more[i];
+            rates[i] += small[i + 1] * (small[0] < 0 ? -1 : 1) * 2 * 1000 * 180 / M_PI;
+        }
+        turned(body, mpu->angle, angle);
+    }
+    const double back[4] = {angle[0], -angle[1], -angle[2], -angle[3]};
     turned(back, push, push);
-    turned(push, mpu->angle, push);
+    turned(push, angle, push);
     mpu6050_set_accel(mpu, push[1], push[2], push[3]);
-    mpu6050_set_gyro(mpu, mpu->rates[0], mpu->rates[1], mpu->rates[2]);
+    mpu6050_set_gyro(mpu, rates[0], rates[1], rates[2]);
     mpu6050_set_temp(mpu, 25);
     mpu->regs[INT_STATUS] = 1;  // there is something new
 }

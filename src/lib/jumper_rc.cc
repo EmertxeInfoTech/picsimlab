@@ -800,6 +800,51 @@ static bool tilt_reply(const char* args, bool move) {
     return true;
 }
 
+// "play 0 add 03e8..." gives the next moments of a movement, each of six numbers of 16 bits, "play 0 start" plays them,
+// "play 0 stop" ends that, and "play 0" says for how many ms it has been played, or -1.
+static bool play_reply(const char* args, std::string& reply) {
+    static std::vector<short> given;
+    int number, used = 0;
+    std::unique_ptr<chip_lock_t> chip(jumper_avr ? new chip_lock_t : NULL);
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    if (sscanf(args, "%i %n", &number, &used) != 1 || number < 0 || number >= (int)SpareParts.GetCount()) {
+        return false;
+    }
+    cpart_MPU6050* sensor = dynamic_cast<cpart_MPU6050*>(SpareParts.GetPart(number));
+    if (!sensor || !sensor->Sensor()->clock) {
+        return false;
+    }
+    const char* what = args + used;
+    if (!strncmp(what, "add ", 4)) {
+        std::vector<short> more;
+        for (const char* hex = what + 4; *hex; hex += 4) {
+            unsigned value;
+            if (strspn(hex, "0123456789abcdef") < 4 || sscanf(hex, "%4x", &value) != 1) {
+                return false;
+            }
+            more.push_back((short)value);
+        }
+        if (more.size() % 6 || given.size() + more.size() > 6 * 60000) {  // ten minutes
+            return false;
+        }
+        given.insert(given.end(), more.begin(), more.end());
+    } else if (!strcmp(what, "start")) {
+        if (given.empty()) {
+            return false;
+        }
+        mpu6050_play(sensor->Sensor(), given);
+        given.clear();
+    } else if (!strcmp(what, "stop")) {
+        given.clear();
+        mpu6050_play(sensor->Sensor(), {});
+    } else if (*what) {
+        return false;
+    } else {
+        reply = "played=" + std::to_string(mpu6050_played(sensor->Sensor()));
+    }
+    return true;
+}
+
 static bool lcd_reply(const char* args, std::string& reply) {
     int number, light = 0;
     char extra;
@@ -978,6 +1023,9 @@ bool jumper_command(const char* command, std::string& reply) {
     }
     if (!strncmp(command, "move ", 5)) {
         return tilt_reply(command + 5, true);
+    }
+    if (!strncmp(command, "play ", 5)) {
+        return play_reply(command + 5, reply);
     }
     if (!strncmp(command, "oled ", 5)) {
         return oled_reply(command + 5, reply);

@@ -178,6 +178,33 @@ int main(void) {
     for (int i = 0; i < 300; i++) now += ms, most_felt = fmax(most_felt, fabs(measure(8192).a[2] - 1));
     check("it is on the table then, and not where the hand was", most_felt < 0.01);
 
+    // A movement that is known beforehand: pushed to the right, and then tipped round X by 90 degrees in half a second.
+    hold(0, 0, 90), now += 5000 * ms, measure();
+    std::vector<short> movement;
+    for (int i = 0; i <= 200; i++) {
+        const int tipped = i < 100 ? 0 : i < 150 ? (i - 100) * 180 : 9000;
+        for (int value : {i >= 20 && i < 60 ? 500 : 0, 0, 0, tipped, 0, 0}) movement.push_back(value);
+    }
+    check("nothing is played yet", mpu6050_played(&mpu) < 0);
+    mpu6050_play(&mpu, movement);
+    check("it begins at the beginning", mpu6050_played(&mpu) == 0);
+    now += 400 * ms, s = measure(8192);
+    check("pushed to the right, which is where its -Y points", near(s.a[1], -0.5) && near(s.a[2], 1) && mpu6050_played(&mpu) == 400);
+    now += 850 * ms, s = measure(8192);
+    // It was turned by 90 degrees round Z, so that the table's X is its -Y.
+    check("tipped with the body, and not round its own X", near(s.w[1], -180, 1) && near(s.w[0], 0, 0.1) && near(s.a[2], sqrt(0.5), 0.02));
+    now += 600 * ms, s = measure(8192);
+    check("then it lies on its side", near(s.a[2], 0) && near(s.a[0], 1) && s.w[1] == 0);
+    now += 200 * ms, s = measure(8192);
+    check("it is over", mpu6050_played(&mpu) < 0);
+    now += 100 * ms;
+    check("and it is turned back as a hand does", measure(8192).w[1] > 20);
+    now += 3000 * ms, s = measure(8192);
+    check("to how it is held", near(s.a[2], 1) && near(s.w[1], 0));
+    mpu6050_play(&mpu, movement), now += 1700 * ms, measure();
+    mpu6050_play(&mpu, {}), now += 3000 * ms;
+    check("it can be stopped", mpu6050_played(&mpu) < 0 && near(measure(8192).a[2], 1));
+
     write(0x1C, 0x10), write(0x1B, 0x18);  // 8 g and 2000 degrees a second
     check("in other ranges", near(measure(4096, 16.4).a[2], 1));
     write(0x3F, 0x12), write(0x75, 0);

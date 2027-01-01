@@ -25,6 +25,8 @@
 
 #include <stdint.h>
 
+#include <vector>
+
 #include "bitbang_i2c.h"
 
 typedef struct {
@@ -42,6 +44,9 @@ typedef struct {
     int takes;                // for how many ms the hand is still on its way from wanted to to
     bool placed;              // it is known where the hand is
     int falling, shaking;     // for how many ms it has been, or 0
+    std::vector<short> movement;  // six for each 10 ms: what pushes it in thousandths of a g, and how the body it is
+                                  // fixed to is turned round X, then Y, then Z, in hundredths of a degree
+    size_t played;            // for how many ms that has been played
     double push[3];           // what that does to it, in g: to the right, to the back and upwards
 } mpu6050_t;
 
@@ -64,6 +69,11 @@ void mpu6050_hold(mpu6050_t* mpu, const double degrees[3], uint64_t (*clock)(voi
 void mpu6050_move_to(mpu6050_t* mpu, const double place[3], int ms);
 void mpu6050_drop(mpu6050_t* mpu);   // from one metre
 void mpu6050_shake(mpu6050_t* mpu);  // for a second
+
+// Plays a movement from its beginning, in the chip's own time, or stops with an empty one. Returns for how many ms it
+// has been played by now, or -1 when it is over.
+void mpu6050_play(mpu6050_t* mpu, const std::vector<short>& movement);
+long mpu6050_played(mpu6050_t* mpu);
 
 unsigned char mpu6050_io_I2C(mpu6050_t* mpu, unsigned char scl, unsigned char sda);
 
