@@ -29,22 +29,23 @@
 typedef struct {
     bitbang_i2c_t bb_i2c;
 
-    unsigned char data[64];
-    unsigned short addr;
+    unsigned char data[64];  // the registers, and the memory behind them
+    unsigned char read[7];   // the time as it was when this message began
+    unsigned char addr;
+    unsigned char late;  // the second half of a second
+    unsigned char sq;    // 0 while it pulls SQ down
 
-    struct tm dtime;
-    time_t systime;
-    time_t rtctime;
-    int ucont;
-    int alarm;
     board* pboard;
     int TimerID;
 } rtc_ds1307_t;
 
 void rtc_ds1307_rst(rtc_ds1307_t* rtc);
+// Begins with the computer's time. Without a board nothing calls rtc_ds1307_half_second().
 void rtc_ds1307_init(rtc_ds1307_t* rtc, board* pboard_);
 void rtc_ds1307_end(rtc_ds1307_t* rtc);
 void rtc_ds1307_setUtime(rtc_ds1307_t* rtc, time_t utime);
-time_t rtc_ds1307_getUtime(rtc_ds1307_t* rtc);
+void rtc_ds1307_half_second(rtc_ds1307_t* rtc);
+// Gives it back what it held so many seconds ago, when its battery kept it going.
+void rtc_ds1307_restore(rtc_ds1307_t* rtc, const unsigned char data[64], unsigned long seconds);
 
 unsigned char rtc_ds1307_I2C_io(rtc_ds1307_t* rtc, unsigned char scl, unsigned char sda);

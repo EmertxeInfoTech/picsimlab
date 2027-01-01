@@ -51,6 +51,7 @@
 #include "../devices/lcd_hd44780.h"
 #include "../devices/lcd_ssd1306.h"
 #include "../parts/input_MPU6050.h"
+#include "../parts/other_RTC_ds1307.h"
 #include "spareparts.h"
 #include "picsimlab.h"
 
@@ -845,6 +846,40 @@ static bool play_reply(const char* args, std::string& reply) {
     return true;
 }
 
+// "clock 0" says what a DS1307 holds, as 64 bytes in hexadecimal. "clock 0 8000... 90" gives it that back, 90 seconds later.
+static bool clock_reply(const char* args, std::string& reply) {
+    int number, used = 0;
+    std::unique_ptr<chip_lock_t> chip(jumper_avr ? new chip_lock_t : NULL);
+    std::lock_guard<std::recursive_mutex> hold(jumper_parts_lock);
+    if (sscanf(args, "%i %n", &number, &used) != 1 || number < 0 || number >= (int)SpareParts.GetCount()) {
+        return false;
+    }
+    cpart_RTC_ds1307* part = dynamic_cast<cpart_RTC_ds1307*>(SpareParts.GetPart(number));
+    if (!part) {
+        return false;
+    }
+    const char* hex = args + used;
+    if (!*hex) {
+        reply = "clock=";
+        for (unsigned char byte : part->Clock()->data) {
+            reply += format("%02llx", byte);
+        }
+        return true;
+    }
+    unsigned char data[64];
+    unsigned long seconds;
+    char extra;
+    if (strspn(hex, "0123456789abcdef") != 128 || sscanf(hex + 128, " %lu %c", &seconds, &extra) != 1 || seconds > 400000000) {
+        return false;
+    }
+    for (int i = 0; i < 64; i++) {
+        const char pair[3] = {hex[2 * i], hex[2 * i + 1], 0};
+        data[i] = strtoul(pair, NULL, 16);
+    }
+    rtc_ds1307_restore(part->Clock(), data, seconds);
+    return true;
+}
+
 static bool lcd_reply(const char* args, std::string& reply) {
     int number, light = 0;
     char extra;
@@ -1026,6 +1061,9 @@ bool jumper_command(const char* command, std::string& reply) {
     }
     if (!strncmp(command, "play ", 5)) {
         return play_reply(command + 5, reply);
+    }
+    if (!strncmp(command, "clock ", 6)) {
+        return clock_reply(command + 6, reply);
     }
     if (!strncmp(command, "oled ", 5)) {
         return oled_reply(command + 5, reply);

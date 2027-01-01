@@ -175,6 +175,9 @@ void cpart_RTC_ds1307::PreProcess(void) {
     if (input_pins[0] > 0) {
         SpareParts.ResetPullupBus(input_pins[0] - 1);
     }
+    if (input_pins[2] > 0) {
+        SpareParts.ResetPullupBus(input_pins[2] - 1);
+    }
 }
 
 void cpart_RTC_ds1307::Process(void) {
@@ -183,6 +186,9 @@ void cpart_RTC_ds1307::Process(void) {
     if ((input_pins[0] > 0) && (input_pins[1] > 0))
         SpareParts.SetPullupBus(input_pins[0] - 1, rtc_ds1307_I2C_io(&rtc2, ppins[input_pins[1] - 1].value,
                                                                      ppins[input_pins[0] - 1].value));
+    if (input_pins[2] > 0) {
+        SpareParts.SetPullupBus(input_pins[2] - 1, rtc2.sq);  // it can only pull down
+    }
 }
 
 part_init(PART_RTC_DS1307_Name, cpart_RTC_ds1307, "Other");

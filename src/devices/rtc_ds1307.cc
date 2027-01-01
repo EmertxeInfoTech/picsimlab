@@ -26,409 +26,167 @@
 #include "rtc_ds1307.h"
 #include "../lib/board.h"
 
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-// #define _DEBUG
-
-#define dprintf \
-    if (1) {    \
-    } else      \
-        printf
-
 enum { DS_SECONDS = 0, DS_MINUTES, DS_HOURS, DS_DAY, DS_DATE, DS_MONTH, DS_YEAR, DS_CTRL };
+enum { CH = 0x80, H12 = 0x40, PM = 0x20, OUT = 0x80, SQWE = 0x10 };
 
-// Thread-safe replacement for asctime (uses a per-thread buffer).
-static const char* rtc_asctime(const struct tm* tm) {
-    static thread_local char buff[64];
-    if (strftime(buff, sizeof(buff), "%a %b %d %H:%M:%S %Y\n", tm) == 0) {
-        buff[0] = 0;
-    }
-    return buff;
+// The bits that each register has.
+static const unsigned char bits[8] = {0xFF, 0x7F, 0x7F, 0x07, 0x3F, 0x1F, 0xFF, 0x93};
+
+static int number(unsigned char bcd) { return (bcd >> 4) * 10 + (bcd & 0x0F); }
+static unsigned char bcd(int number) { return (number / 10) << 4 | number % 10; }
+
+static int get_hour(const rtc_ds1307_t* rtc) {
+    const unsigned char hours = rtc->data[DS_HOURS];
+    return hours & H12 ? number(hours & 0x1F) % 12 + (hours & PM ? 12 : 0) : number(hours);
 }
 
-#ifdef _DEBUG
-static char buff[30];
-const char* get_addr_str(const unsigned char addr, const unsigned char data) {
-    switch (addr) {
-        case DS_SECONDS:
-            snprintf(buff, sizeof(buff), "SECONDS [%02X] = %02X", addr, data);
-            break;
-        case DS_MINUTES:
-            snprintf(buff, sizeof(buff), "MINUTES [%02X] = %02X", addr, data);
-            break;
-        case DS_HOURS:
-            if ((data & 0x40)) {  // 12h mode
-                snprintf(buff, sizeof(buff), "HOURS   [%02X] = %02X  (%02X %s)", addr, data, data & 0x1F, (data & 0x20) ? "PM" : "AM");
-            } else {  // 24h mode
-                snprintf(buff, sizeof(buff), "HOURS   [%02X] = %02X  (%02X)", addr, data, data & 0x3F);
-            }
-            break;
-        case DS_DAY: {
-            const char wdays[8][4] = {"***", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"};
-            snprintf(buff, sizeof(buff), "DAY     [%02X] = %02X  (%s)", addr, data, wdays[data]);
-        } break;
-        case DS_DATE:
-            snprintf(buff, sizeof(buff), "DATE    [%02X] = %02X", addr, data);
-            break;
-        case DS_MONTH:
-            snprintf(buff, sizeof(buff), "MONTH   [%02X] = %02X", addr, data);
-            break;
-        case DS_YEAR:
-            snprintf(buff, sizeof(buff), "YEAR    [%02X] = %02X", addr, data);
-            break;
-        case DS_CTRL:
-            snprintf(buff, sizeof(buff), "CONTROL [%02X] = %02X", addr, data);
-            break;
-        default:
-            snprintf(buff, sizeof(buff), "RAM     [%02X] = %02X", addr, data);
-            break;
-    }
-
-    return buff;
-}
-#endif
-
-void rtc_ds1307_rst(rtc_ds1307_t* rtc) {
-    bitbang_i2c_rst(&rtc->bb_i2c);
-
-    rtc->addr = 0;
-    rtc->ucont = 0;
-    rtc->alarm = 0;
-    dprintf("rtc rst\n");
+static void set_hour(rtc_ds1307_t* rtc, int hour) {
+    unsigned char& hours = rtc->data[DS_HOURS];
+    hours = hours & H12 ? H12 | (hour >= 12 ? PM : 0) | bcd((hour + 11) % 12 + 1) : bcd(hour);
 }
 
-static void rtc_ds1307_callback(void* arg) {
-    rtc_ds1307_t* rtc = (rtc_ds1307_t*)arg;
-
-    if ((rtc->data[0] & 0x80) == 0) {
-        /*
-             rtc->dtime.tm_sec++;
-             if(rtc->dtime.tm_sec == 60)
-             {
-               rtc->dtime.tm_sec =0;
-               rtc->dtime.tm_min++;
-             }
-             if(rtc->dtime.tm_min == 60)
-             {
-               rtc->dtime.tm_min=0;
-               rtc->dtime.tm_hour++;
-             }
-             if(rtc->dtime.tm_hour == 24)
-             {
-               rtc->dtime.tm_hour=0;
-               rtc->dtime.tm_mday++;
-               rtc->dtime.tm_wday++;
-             }
-             if(rtc->dtime.tm_wday == 7)rtc->dtime.tm_wday=0;
-
-             if(rtc->dtime.tm_mday == 31)
-             {
-               rtc->dtime.tm_mday=0;
-               rtc->dtime.tm_mon++;
-             }
-             if(rtc->dtime.tm_mon == 13)
-             {
-               rtc->dtime.tm_mon=1;
-               rtc->dtime.tm_year++;
-             }
-         */
-        time_t utime = mktime(&rtc->dtime) + 1;
-#ifdef _WIN_
-        localtime_s(&rtc->dtime, &utime);
-#else
-        localtime_r(&utime, &rtc->dtime);
-#endif
-        rtc->data[DS_SECONDS] = ((rtc->dtime.tm_sec / 10) << 4) | (rtc->dtime.tm_sec % 10);
-        rtc->data[DS_MINUTES] = ((rtc->dtime.tm_min / 10) << 4) | (rtc->dtime.tm_min % 10);
-        if (rtc->data[DS_HOURS] & 0x40) {  // 12h mode
-            if (rtc->dtime.tm_hour < 12) {
-                int hour = rtc->dtime.tm_hour;
-                if (hour == 0) {
-                    hour = 12;
-                }
-                rtc->data[DS_HOURS] = (rtc->data[DS_HOURS] & 0xC0) | ((((hour / 10) << 4) | (hour % 10)) & 0x1F);
-            } else {
-                int hour = rtc->dtime.tm_hour;
-                if (hour > 12) {
-                    hour -= 12;
-                }
-                rtc->data[DS_HOURS] = (rtc->data[DS_HOURS] & 0xC0) | 0x20 | ((((hour / 10) << 4) | (hour % 10)) & 0x1F);
-            }
-        } else {  // 24h mode
-            rtc->data[DS_HOURS] =
-                (rtc->data[DS_HOURS] & 0xC0) | ((((rtc->dtime.tm_hour / 10) << 4) | (rtc->dtime.tm_hour % 10)) & 0x3F);
-        }
-        rtc->data[DS_DAY] = rtc->dtime.tm_wday;
-        if (rtc->data[DS_DAY] == 0)
-            rtc->data[DS_DAY] = 7;
-        rtc->data[DS_DATE] = ((rtc->dtime.tm_mday / 10) << 4) | (rtc->dtime.tm_mday % 10);
-        rtc->data[DS_MONTH] = (((rtc->dtime.tm_mon + 1) / 10) << 4) | ((rtc->dtime.tm_mon + 1) % 10);
-        rtc->data[DS_YEAR] = (((rtc->dtime.tm_year % 100) / 10) << 4) | (rtc->dtime.tm_year % 10);
+// A second later. It counts by itself, so that no time zone and no summer time matters, and the weekday stays the program's.
+static void second(rtc_ds1307_t* rtc) {
+    static const unsigned char days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    unsigned char* data = rtc->data;
+    const auto next = [&](int i, int end) {  // true if it begins again
+        const int now = number(data[i]) + 1;
+        data[i] = now >= end ? 0 : bcd(now);
+        return now >= end;
+    };
+    if (!next(DS_SECONDS, 60) || !next(DS_MINUTES, 60)) {
+        return;
     }
-
-    // alarm
-    rtc->alarm = 0;
-    /*
-    //minute
-      if((rtc->data[0x9]&0x80) == 0)
-      {
-        if((rtc->data[0x9]&0x7F)==(rtc->data[0x3]&0x7F))
-        {
-          alarm2=1;
-        }
-        else
-        {
-          alarm2=0;
-        }
-      }
-
-    //hour
-      if((rtc->data[0xA]&0x80) == 0)
-      {
-        if((rtc->data[0xA]&0x3F)==(rtc->data[0x4]&0x3F))
-        {
-          alarm2=1;
-        }
-        else
-        {
-          alarm2=0;
-        }
-      }
-
-    //day
-      if((rtc->data[0xB]&0x80) == 0)
-      {
-        if((rtc->data[0xB]&0x3F)==(rtc->data[0x5]&0x3F))
-        {
-          alarm2=1;
-        }
-        else
-        {
-          alarm2=0;
-        }
-      }
-
-    //week day
-      if((rtc->data[0xC]&0x80) == 0)
-      {
-        if((rtc->data[0xC]&0x07)==(rtc->data[0x6]&0x07))
-        {
-          alarm2=1;
-        }
-        else
-        {
-          alarm2=0;
-        }
-      }
-
-      if(alarm2)
-      {
-
-       rtc->data[0x2]|=0x08; //AF
-       //printf("RTC Alarm !\n");
-
-
-       //interrupt
-       if(rtc->data[0x2] & 0x02)
-       {
-          //printf("RTC Alarm Interrupt!\n");
-       }
-
-      }
-
-     */
-    rtc->ucont++;
-    if (rtc->ucont == 10) {
-#ifdef _DEBUG
-        printf("test sync...  ");
-#endif
-        time_t now = time(NULL);
-        long int dsys = now - rtc->systime;
-        long int drtc = rtc_ds1307_getUtime(rtc) - rtc->rtctime;
-        int drift = dsys - drtc;
-#ifdef _DEBUG
-        printf("sys=%li rtc=%li drift=%li\n", dsys, drtc, dsys - drtc);
-#endif
-
-        if (drift > 0) {
-#ifdef _DEBUG
-            printf("resync ...\n");
-#endif
-            rtc_ds1307_setUtime(rtc, rtc_ds1307_getUtime(rtc) + drift);
-            rtc->systime = now;
-            rtc->rtctime = rtc_ds1307_getUtime(rtc);
-        }
-
-        rtc->ucont = 0;
+    const int hour = get_hour(rtc) + 1;
+    set_hour(rtc, hour % 24);
+    if (hour < 24) {
+        return;
+    }
+    data[DS_DAY] = data[DS_DAY] % 7 + 1;
+    const int month = number(data[DS_MONTH]), year = number(data[DS_YEAR]);
+    const int last = month < 1 || month > 12 ? 31 : days[month - 1] + (month == 2 && year % 4 == 0);
+    if (!next(DS_DATE, last + 1)) {
+        return;
+    }
+    data[DS_DATE] = 1;
+    if (next(DS_MONTH, 13)) {
+        data[DS_MONTH] = 1;
+        next(DS_YEAR, 100);
     }
 }
+
+static void put_sq(rtc_ds1307_t* rtc) {
+    const unsigned char control = rtc->data[DS_CTRL];
+    // TODO the faster square waves: they show as 1 Hz
+    const unsigned char sq = control & SQWE ? rtc->late : (control & OUT) != 0;
+    if (sq != rtc->sq) {
+        rtc->sq = sq;
+        ioupdated = 1;
+    }
+}
+
+static void begin_second(rtc_ds1307_t* rtc) {
+    rtc->late = 0;
+    if (rtc->pboard) {
+        rtc->pboard->TimerSetState(rtc->TimerID, 1);
+    }
+}
+
+void rtc_ds1307_half_second(rtc_ds1307_t* rtc) {
+    if (rtc->data[DS_SECONDS] & CH) {
+        return;
+    }
+    rtc->late = !rtc->late;
+    if (!rtc->late) {
+        second(rtc);
+    }
+    put_sq(rtc);
+}
+
+static void rtc_ds1307_callback(void* arg) { rtc_ds1307_half_second((rtc_ds1307_t*)arg); }
+
+// The board's reset doesn't reach the clock.
+void rtc_ds1307_rst(rtc_ds1307_t* rtc) { bitbang_i2c_rst(&rtc->bb_i2c); }
 
 void rtc_ds1307_init(rtc_ds1307_t* rtc, board* pboard_) {
-    time_t utime;
-    dprintf("rtc init\n");
-    rtc->pboard = pboard_;
-
+    memset(rtc, 0, sizeof(*rtc));
     bitbang_i2c_init(&rtc->bb_i2c, 0x68);
-
-    memset(rtc->data, 0xFF, 8);
-    rtc->data[DS_HOURS] &= 0x3F;  // 24h mode
-    rtc->data[DS_CTRL] = 0;
-    rtc_ds1307_rst(rtc);
-
-    utime = time(NULL);
-    rtc_ds1307_setUtime(rtc, utime);
-
-    rtc->TimerID = rtc->pboard->TimerRegister_ms(1000, rtc_ds1307_callback, rtc);
-}
-
-void rtc_ds1307_setUtime(rtc_ds1307_t* rtc, time_t utime) {
-    rtc->systime = time(NULL);
-    rtc->rtctime = utime;
-    rtc->ucont = 0;
-#ifdef _WIN_
-    localtime_s(&rtc->dtime, &utime);
-#else
-    localtime_r(&utime, &rtc->dtime);
-#endif
-    rtc->data[DS_SECONDS] = ((rtc->dtime.tm_sec / 10) << 4) | (rtc->dtime.tm_sec % 10);
-    rtc->data[DS_MINUTES] = ((rtc->dtime.tm_min / 10) << 4) | (rtc->dtime.tm_min % 10);
-    if (rtc->data[DS_HOURS] & 0x40) {  // 12h mode
-        if (rtc->dtime.tm_hour < 12) {
-            int hour = rtc->dtime.tm_hour;
-            if (hour == 0) {
-                hour = 12;
-            }
-            rtc->data[DS_HOURS] = (rtc->data[DS_HOURS] & 0xC0) | ((((hour / 10) << 4) | (hour % 10)) & 0x1F);
-        } else {
-            int hour = rtc->dtime.tm_hour;
-            if (hour > 12) {
-                hour -= 12;
-            }
-            rtc->data[DS_HOURS] = (rtc->data[DS_HOURS] & 0xC0) | 0x20 | ((((hour / 10) << 4) | (hour % 10)) & 0x1F);
-        }
-    } else {  // 24h mode
-        rtc->data[DS_HOURS] =
-            (rtc->data[DS_HOURS] & 0xC0) | ((((rtc->dtime.tm_hour / 10) << 4) | (rtc->dtime.tm_hour % 10)) & 0x3F);
+    if (pboard_) {
+        rtc->TimerID = pboard_->TimerRegister_ms(500, rtc_ds1307_callback, rtc);
+        rtc->pboard = pboard_;
     }
-    rtc->data[DS_DAY] = rtc->dtime.tm_wday;
-    if (rtc->data[DS_DAY] == 0)
-        rtc->data[DS_DAY] = 7;
-    rtc->data[DS_DATE] = ((rtc->dtime.tm_mday / 10) << 4) | (rtc->dtime.tm_mday % 10);
-    rtc->data[DS_MONTH] = (((rtc->dtime.tm_mon + 1) / 10) << 4) | ((rtc->dtime.tm_mon + 1) % 10);
-    rtc->data[DS_YEAR] = (((rtc->dtime.tm_year % 100) / 10) << 4) | (rtc->dtime.tm_year % 10);
-}
-
-time_t rtc_ds1307_getUtime(rtc_ds1307_t* rtc) {
-    struct tm tmp = rtc->dtime;
-    return mktime(&tmp);
+    rtc_ds1307_setUtime(rtc, time(NULL));
 }
 
 void rtc_ds1307_end(rtc_ds1307_t* rtc) {
-    dprintf("rtc end\n");
-    rtc->pboard->TimerUnregister(rtc->TimerID);
+    if (rtc->pboard) {
+        rtc->pboard->TimerUnregister(rtc->TimerID);
+    }
+}
+
+void rtc_ds1307_setUtime(rtc_ds1307_t* rtc, time_t utime) {
+    struct tm now;
+#ifdef _WIN_
+    localtime_s(&now, &utime);
+#else
+    localtime_r(&utime, &now);
+#endif
+    rtc->data[DS_SECONDS] = bcd(now.tm_sec % 60);
+    rtc->data[DS_MINUTES] = bcd(now.tm_min);
+    set_hour(rtc, now.tm_hour);
+    rtc->data[DS_DAY] = now.tm_wday ? now.tm_wday : 7;
+    rtc->data[DS_DATE] = bcd(now.tm_mday);
+    rtc->data[DS_MONTH] = bcd(now.tm_mon + 1);
+    rtc->data[DS_YEAR] = bcd(now.tm_year % 100);
+    begin_second(rtc);
+    put_sq(rtc);
+}
+
+void rtc_ds1307_restore(rtc_ds1307_t* rtc, const unsigned char data[64], unsigned long seconds) {
+    memcpy(rtc->data, data, 64);
+    for (int i = 0; i < 8; i++) {
+        rtc->data[i] &= bits[i];
+    }
+    if (!(rtc->data[DS_SECONDS] & CH)) {
+        while (seconds--) {
+            second(rtc);
+        }
+    }
+    begin_second(rtc);
+    put_sq(rtc);
 }
 
 unsigned char rtc_ds1307_I2C_io(rtc_ds1307_t* rtc, unsigned char scl, unsigned char sda) {
-    unsigned char ret = bitbang_i2c_io(&rtc->bb_i2c, scl, sda);
+    const unsigned char ret = bitbang_i2c_io(&rtc->bb_i2c, scl, sda);
 
     switch (bitbang_i2c_get_status(&rtc->bb_i2c)) {
+        case I2C_START:
+            memcpy(rtc->read, rtc->data, sizeof(rtc->read));
+            break;
         case I2C_DATAW:
             if (rtc->bb_i2c.byte == 2) {
-                rtc->addr = rtc->bb_i2c.datar;
-            } else {
-#ifdef _DEBUG
-                dprintf("> rtc write %s\n", get_addr_str(rtc->addr, rtc->bb_i2c.datar));
-                dprintf("====>old %s", rtc_asctime(&rtc->dtime));
-#endif
-                rtc->data[rtc->addr] = rtc->bb_i2c.datar;
-
-                switch (rtc->addr) {
-                    case DS_SECONDS:
-                        rtc->dtime.tm_sec =
-                            ((((rtc->bb_i2c.datar & 0x70) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F));
-                        break;
-                    case DS_MINUTES:
-                        rtc->dtime.tm_min =
-                            ((((rtc->bb_i2c.datar & 0x70) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F));
-                        break;
-                    case DS_HOURS:
-                        if (rtc->bb_i2c.datar & 0x40) {      // 12h mode
-                            if (rtc->bb_i2c.datar & 0x20) {  // PM
-                                rtc->dtime.tm_hour =
-                                    (((rtc->bb_i2c.datar & 0x10) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F);
-                                if (rtc->dtime.tm_hour < 12) {
-                                    rtc->dtime.tm_hour += 12;
-                                }
-                            } else {  // AM
-                                rtc->dtime.tm_hour =
-                                    (((rtc->bb_i2c.datar & 0x10) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F);
-                                if (rtc->dtime.tm_hour == 12) {
-                                    rtc->dtime.tm_hour = 0;
-                                }
-                            }
-                        } else {  // 24h mode
-                            rtc->dtime.tm_hour = (((rtc->bb_i2c.datar & 0x30) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F);
-                        }
-                        break;
-                    case DS_DATE:
-                        rtc->dtime.tm_mday =
-                            ((((rtc->bb_i2c.datar & 0x30) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F));
-                        break;
-                    case DS_DAY: {
-                        int wday = (((rtc->bb_i2c.datar & 0x70) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F);
-                        if (wday == 7)
-                            wday = 0;
-                        rtc->dtime.tm_wday = wday;
-                    } break;
-                    case DS_MONTH: {
-                        int month = (((rtc->bb_i2c.datar & 0x10) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F);
-                        rtc->dtime.tm_mon = month - 1;
-                    } break;
-                    case DS_YEAR:
-                        rtc->dtime.tm_year = (rtc->dtime.tm_year - (rtc->dtime.tm_year % 100)) +
-                                             ((((rtc->bb_i2c.datar & 0xF0) >> 4) * 10) + (rtc->bb_i2c.datar & 0x0F));
-                        break;
-                    default:
-                        break;
-                }
-                rtc->dtime.tm_isdst = -1;
-                dprintf("====>new %s", rtc_asctime(&rtc->dtime));
-                rtc->addr++;
-                if (rtc->addr > 63) {
-                    rtc->addr -= 64;
-                }
-                rtc->systime = time(NULL);
-                rtc->rtctime = rtc_ds1307_getUtime(rtc);
-#ifdef _DEBUG
-                struct tm ddtime;
-#ifdef _WIN_
-                localtime_s(&ddtime, &rtc->rtctime);
-#else
-                localtime_r(&rtc->rtctime, &ddtime);
-#endif
-                dprintf("====>rtc %s\n", rtc_asctime(&ddtime));
-#endif
-                rtc->ucont = 0;
+                rtc->addr = rtc->bb_i2c.datar % 64;
+                break;
             }
+            rtc->data[rtc->addr] = rtc->bb_i2c.datar & (rtc->addr < 8 ? bits[rtc->addr] : 0xFF);
+            if (rtc->addr == DS_SECONDS) {
+                begin_second(rtc);
+            }
+            if (rtc->addr == DS_SECONDS || rtc->addr == DS_CTRL) {
+                put_sq(rtc);
+            }
+            rtc->addr = (rtc->addr + 1) % 64;
             break;
         case I2C_DATAR:
-            bitbang_i2c_send(&rtc->bb_i2c, rtc->data[rtc->addr]);
-#ifdef _DEBUG
-            dprintf("< rtc read  %s\n", get_addr_str(rtc->addr, rtc->data[rtc->addr]));
-            if (rtc->addr == DS_YEAR) {
-                dprintf("====>date %s", rtc_asctime(&rtc->dtime));
-            }
-#endif
-            rtc->addr++;
-            if (rtc->addr > 63) {
-                rtc->addr -= 64;
+            bitbang_i2c_send(&rtc->bb_i2c, rtc->addr < sizeof(rtc->read) ? rtc->read[rtc->addr] : rtc->data[rtc->addr]);
+            rtc->addr = (rtc->addr + 1) % 64;
+            if (rtc->addr == 0) {
+                memcpy(rtc->read, rtc->data, sizeof(rtc->read));
             }
             break;
     }
 
     return ret;
 }
-
-// TODO int output

@@ -52,6 +52,8 @@ public:
     unsigned short GetInputId(char* name) override;
     unsigned short GetOutputId(char* name) override;
 
+    rtc_ds1307_t* Clock(void) { return &rtc2; }
+
 private:
     unsigned char input_pins[3];
     rtc_ds1307_t rtc2;
