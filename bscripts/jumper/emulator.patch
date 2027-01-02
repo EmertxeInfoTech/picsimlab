@@ -17,6 +17,1167 @@ index 9e1ae66..655eb56 100644
      qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
  }
  
+diff --git a/hw/arm/stm32.c b/hw/arm/stm32.c
+index 67ddfb7..4cf930b 100644
+--- a/hw/arm/stm32.c
++++ b/hw/arm/stm32.c
+@@ -576,6 +576,9 @@ static void stm32f103_soc_realize(DeviceState *dev_soc, Error **errp) {
+   stm32_init_periph(flash_regs, STM32_FLASH_REGS, 0x40022000, NULL);
+ 
+   DeviceState *dma1 = qdev_new("stm32_dma");
++  if (!sysbus_realize(SYS_BUS_DEVICE(dma1), errp)) { /* or it isn't reset with the chip */
++    return;
++  }
+   stm32_init_periph(dma1, STM32_DMA1, 0x40020000, NULL);
+   sysbus_connect_irq(SYS_BUS_DEVICE(dma1), 0,
+                      qdev_get_gpio_in(armv7m, STM32_DMA1_STREAM0_IRQ));
+@@ -591,8 +594,6 @@ static void stm32f103_soc_realize(DeviceState *dev_soc, Error **errp) {
+                      qdev_get_gpio_in(armv7m, STM32_DMA1_STREAM5_IRQ));
+   sysbus_connect_irq(SYS_BUS_DEVICE(dma1), 6,
+                      qdev_get_gpio_in(armv7m, STM32_DMA1_STREAM6_IRQ));
+-  sysbus_connect_irq(SYS_BUS_DEVICE(dma1), 7,
+-                     qdev_get_gpio_in(armv7m, STM32_DMA1_STREAM7_IRQ));
+ 
+   /* I2C */
+   DeviceState * i2c0 = qdev_new(TYPE_STM32_I2C);
+diff --git a/hw/arm/stm32_adc.c b/hw/arm/stm32_adc.c
+index 2dee496..9cb857a 100644
+--- a/hw/arm/stm32_adc.c
++++ b/hw/arm/stm32_adc.c
+@@ -631,11 +631,12 @@ struct Stm32Adc {
+     bool sr_read_since_ore_set;
+ 
+     bool converting;
+-
+-    bool conv_continuous;
++    int position;       /* in the sequence, from 0 */
++    int64_t ready_at;   /* when this reading is done */
++    bool unread;        /* a reading that DMA can take */
++    uint64_t ns_12_5_cycles;
+ 
+     struct QEMUTimer *conv_timer;
+-    struct QEMUTimer *conv_timer_cont;
+ 
+     Chardev *chr;
+ 
+@@ -699,63 +700,102 @@ static void stm32_ADC_update_irq(Stm32Adc *s) {
+     }
+ }
+ 
+-static void stm32_adc_conv_complete(Stm32Adc *s)
++/* How many channels are read one after the other */
++static int stm32_adc_sequence(Stm32Adc *s)
++{
++    return s->ADC_CR1 & ADC_CR1_SCAN ? ((s->ADC_SQR1 >> 20) & 15) + 1 : 1;
++}
++
++/* The sample time and 12.5 cycles more */
++static uint64_t stm32_adc_conv_ns(Stm32Adc *s)
+ {
+-  s-> ADC_SR |= ADC_SR_EOC;
+-  stm32_ADC_update_irq(s); 
++    int channel = stm32_ADC_get_channel_number(s, s->position + 1);
++
++    return stm32_ADC_get_nbr_cycle_per_sample(s, MIN(channel, 17)) + s->ns_12_5_cycles;
+ }
+ 
++static void stm32_adc_update_dma(Stm32Adc *s)
++{
++    if (s->periph == STM32_ADC1) {
++        stm32_dma_request(1, s->periph, s->unread && (s->ADC_CR2 & ADC_CR2_DMA));
++    }
++}
++
++static void stm32_adc_stop(Stm32Adc *s)
++{
++    s->converting = false;
++    timer_del(s->conv_timer);
++}
+ 
+ static void stm32_adc_start_conv(Stm32Adc *s)
+ {
+-    uint64_t curr_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+-    int channel_number=stm32_ADC_get_channel_number(s,1);
+-
+-    // Write result of conversion
+-      if(channel_number==16){
+-          s->Vdda=rand()%(1200+1) + 2400; //Vdda belongs to the interval [2400 3600] mv
+-          s->Vref=rand()%(s->Vdda-2400+1) + 2400; //Vref belongs to the interval [2400 Vdda] mv
+-          s->ADC_DR= s->Vdda - s->Vref; 
+-      }
+-      else if(channel_number==17){
+-          s->ADC_DR= (s->Vref=rand()%(s->Vdda-2400+1) + 2400); //Vref [2400 Vdda] mv
+-      }
+-      else{
+-          //s->ADC_DR=((int)(1024.*(sin(2*M_PI*qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)/1e9)+1.))&0xfff);
+-          s->ADC_DR=s->ADC_values[channel_number]&0xFFF;
+-      }
+-      s->ADC_SR &= ~ADC_SR_EOC; 
+-
+-      s->ADC_CR2&=~ADC_CR2_SWSTART;
+-      // calls conv_complete when expires      
+-      if (s->conv_continuous == false)
+-          timer_mod(s->conv_timer,  curr_time + stm32_ADC_get_nbr_cycle_per_sample(s,channel_number)); 
+-
+-      stm32_ADC_update_irq(s); //(SR_EOC=0) require interrupt update
++    for (int i = 1; i <= stm32_adc_sequence(s); i++) {
++        stm32_ADC_GPIO_check(s, stm32_ADC_get_channel_number(s, i));
++    }
++    s->ADC_CR2 &= ~ADC_CR2_SWSTART;
++    s->ADC_SR &= ~ADC_SR_EOC;
++    s->ADC_SR |= ADC_SR_STRT;
++    s->converting = true;
++    s->unread = false;
++    s->position = 0;
++    s->ready_at = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + stm32_adc_conv_ns(s);
++    timer_mod(s->conv_timer, s->ready_at);
++    stm32_ADC_update_irq(s);
+ }
+ 
+ /* TIMER HANDLERS */
+-/* When the convert delay is complete, mark the conversion as complete */
+-static void stm32_adc_conv_timer_expire(void *opaque) {
+-    Stm32Adc *s = (Stm32Adc *)opaque;
+-    stm32_adc_conv_complete(s);
+-
++/* One reading is done. The flag goes up after the last one of the sequence. */
++static void stm32_adc_conv_complete(Stm32Adc *s)
++{
++    int channel = stm32_ADC_get_channel_number(s, s->position + 1);
++
++    if (channel == 16) {
++        s->Vdda = rand() % (1200 + 1) + 2400;         /* 2400 to 3600 mV */
++        s->Vref = rand() % (s->Vdda - 2400 + 1) + 2400; /* 2400 mV to Vdda */
++        s->ADC_DR = s->Vdda - s->Vref;
++    } else if (channel == 17) {
++        s->ADC_DR = (s->Vref = rand() % (s->Vdda - 2400 + 1) + 2400);
++    } else {
++        s->ADC_DR = s->ADC_values[channel] & 0xFFF;
++    }
++    s->unread = s->ADC_CR2 & ADC_CR2_DMA;
++    s->position++;
++    if (s->position == stm32_adc_sequence(s)) {
++        s->position = 0;
++        s->ADC_SR |= ADC_SR_EOC;
++        s->converting = s->ADC_CR2 & ADC_CR2_CONT;
++    }
++    stm32_adc_update_dma(s);
++    stm32_ADC_update_irq(s);
+ }
+ 
+-//Continuous
+-static void stm32_adc_conv_timer_expire_cont(void *opaque) {
+-	uint64_t curr_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++/*
++ * With a short sample time there is a reading about every microsecond. Stopping the processor for each
++ * would make the emulator slow, so they are made in groups, but never past one that the program is told about.
++ */
++#define ADC_GROUP_NS 20000
+ 
++static void stm32_adc_conv_timer_expire(void *opaque)
++{
+     Stm32Adc *s = (Stm32Adc *)opaque;
+-
+-    stm32_adc_start_conv(s);
+-    stm32_adc_conv_complete(s);
+-
+-	//printf("%llu!\n", stm32_ADC_get_nbr_cycle_per_sample(s,stm32_ADC_get_channel_number(s,1)));
+-
+-	timer_mod(s->conv_timer_cont,  curr_time + stm32_ADC_get_nbr_cycle_per_sample(s,stm32_ADC_get_channel_number(s,1)) );
+-	//timer_mod(s->conv_timer_cont,  curr_time + (stm32_ADC_get_nbr_cycle_per_sample(s, stm32_ADC_get_channel_number(s,1) ) * (1e3)) );
+-	//timer_mod(s->conv_timer_cont,  curr_time + ( 20 * (1e3)) );
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    bool told = false;
++
++    while (s->converting && s->ready_at <= now && !told) {
++        stm32_adc_conv_complete(s);
++        stm32_dma_run_now();
++        told = s->curr_irq_level || (s->periph == STM32_ADC1 && stm32_dma_interrupts(1));
++        s->ready_at += stm32_adc_conv_ns(s);
++    }
++    if (!s->converting) {
++        return;
++    }
++    if (told) {
++        s->ready_at = MAX(s->ready_at, now);
++        timer_mod(s->conv_timer, MAX(s->ready_at, now + 1000));
++    } else {
++        timer_mod(s->conv_timer, s->ADC_CR2 & ADC_CR2_CONT ? MAX(s->ready_at, now + ADC_GROUP_NS) : s->ready_at);
++    }
+ }
+ 
+ /* Checks the ADC GPIO PIN Mode and Config */
+@@ -828,61 +868,27 @@ static void stm32_ADC_SR_write(Stm32Adc *s, uint32_t new_value)
+ }
+ 
+ static void stm32_ADC_SQR1_write(Stm32Adc *s,uint32_t new_value)
+-{  
+-    /* check if number of conversion (ADC_SQR1[24 20]) greater than 1 */  
+-     if((new_value >> 20 & 0x0000000f) > 1) 
+-        hw_error("Mode Single conversion is only implemented\n");
+-
+-     s->ADC_SQR1=new_value & 0x00ffffff;
++{
++    s->ADC_SQR1=new_value & 0x00ffffff;
+ }
+ 
+ static void stm32_ADC_CR2_write(Stm32Adc *s,uint32_t new_value)
+-{     
+-    uint64_t curr_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL); 
+-    
+-    
+-    if(s->ADC_CR2 & ADC_CR2_ADON)
+-    if ((new_value & ADC_CR2_ADON ) == new_value){
+-       s->ADC_CR2=new_value & 0x00fef90f; 
+-       stm32_adc_start_conv(s);
+-       return;
+-    }
++{
++    uint32_t old = s->ADC_CR2;
+ 
+-    s->ADC_CR2=new_value & 0x00fef90f; 
+- 
+-    if (s->ADC_CR2&ADC_CR2_SWSTART )  
+-    {
+-      if(!(s->ADC_CR2 & ADC_CR2_ADON))   //CR2_ADON should be set (for Enable ADC) before start conversion
+-         hw_error("Attempted to start conversion while ADC was disabled\n");
+-
+-      if (s->conv_continuous != true) {
+-        stm32_ADC_GPIO_check(s,stm32_ADC_get_channel_number(s,1)); // check GPIO (Mode and config)  ANALOG INTPUT?  
+-        stm32_adc_start_conv(s); // jmf : software conv
+-	  } else {
+-        stm32_hw_warn("ignore request ADC_CR2_SWSTART!\n");
+-	  }
+-    } 
+-    else if (s->ADC_CR2&ADC_CR2_CONT )  
+-    {
+-      /*if(!(s->ADC_CR2 & ADC_CR2_ADON))   //CR2_ADON should be set (for Enable ADC) before start conversion
+-         hw_error("Attempted to start conversion while ADC was disabled\n");*/
+-
+-      /*stm32_ADC_GPIO_check(s,stm32_ADC_get_channel_number(s,1)); // check GPIO (Mode and config)  ANALOG INTPUT?  
+-      stm32_adc_start_conv(s); // jmf : software conv*/
+-      s->conv_continuous = true;
+-      //timer_mod(s->conv_timer_cont,  curr_time + stm32_ADC_get_nbr_cycle_per_sample(s,stm32_ADC_get_channel_number(s,1)) );
+-      timer_mod(s->conv_timer_cont,  curr_time + stm32_ADC_get_nbr_cycle_per_sample(s,stm32_ADC_get_channel_number(s,1)) );
+-
+-    } 
+-    /*
+-    else if (s->ADC_CR2 & ADC_CR2_ADON) {
+-		printf("ggg\n");
+-		if (s->conv_continuous == true) {
+-		  timer_mod(s->conv_timer_cont,  curr_time + stm32_ADC_get_nbr_cycle_per_sample(s,stm32_ADC_get_channel_number(s,1)) ); 
+-		  printf("Contimuous!\n");
+-		}
+-	}
+-    */
++    /* A calibration is over at once, so its bits never read as set. */
++    s->ADC_CR2 = new_value & 0x00fef903;
++    if (!(s->ADC_CR2 & ADC_CR2_ADON)) {
++        if (new_value & ADC_CR2_SWSTART) {
++            hw_error("Attempted to start conversion while ADC was disabled\n");
++        }
++        stm32_adc_stop(s);
++    } else if ((new_value & ADC_CR2_SWSTART) ||
++               /* ADON written once more, and nothing else changed */
++               (new_value == (old & ~ADC_CR2_SWSTART) && (old & ADC_CR2_ADON))) {
++        stm32_adc_start_conv(s);
++    }
++    stm32_adc_update_dma(s);
+ }
+ 
+ static uint32_t stm32_ADC_DR_read(Stm32Adc *s)
+@@ -906,6 +912,8 @@ static uint32_t stm32_ADC_DR_read(Stm32Adc *s)
+    {
+        stm32_hw_info("Attempted to read ADC_DR while conversion is not complete\n");
+    }*/
++   s->unread = false;
++   stm32_adc_update_dma(s);
+    return s->ADC_DR;
+ }
+ 
+@@ -934,6 +942,9 @@ static void stm32_adc_reset_enter(Object *obj, ResetType type)
+     s->ADC_JDR3=0x00000000;
+     s->ADC_JDR4=0x00000000;
+     s->ADC_DR=0x00000000;
++    s->unread = false;
++    s->position = 0;
++    stm32_adc_stop(s);
+ 
+     stm32_ADC_update_irq(s);
+ }
+@@ -1016,6 +1027,7 @@ void stm32_ADC_update_ns_per_sample(Stm32Adc *s)
+ 
+   //convert cycles to ns
+   if(clk_freq){  
++      s->ns_12_5_cycles=(1000000000LL*12.5)/clk_freq;
+       s->ns_per_sample[0]=(1000000000LL*1.5)/clk_freq;s->ns_per_sample[1]=(1000000000LL*7.5)/clk_freq;
+       s->ns_per_sample[2]=(1000000000LL*13.5)/clk_freq;s->ns_per_sample[3]=(1000000000LL*28.5)/clk_freq;
+       s->ns_per_sample[4]=(1000000000LL*41.5)/clk_freq;s->ns_per_sample[5]=(1000000000LL*55.5)/clk_freq;
+@@ -1048,7 +1060,6 @@ static void stm32_adc_init(Object *obj)
+     sysbus_init_mmio(dev, &s->iomem);
+     sysbus_init_irq(dev, &s->irq);
+     s->conv_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *)stm32_adc_conv_timer_expire, s);
+-    s->conv_timer_cont = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *)stm32_adc_conv_timer_expire_cont, s);
+ 
+     memset(s->ADC_values, 0, sizeof(s->ADC_values));
+ 
+diff --git a/hw/arm/stm32_dma.c b/hw/arm/stm32_dma.c
+index 7dcf9c5..ad4e54a 100644
+--- a/hw/arm/stm32_dma.c
++++ b/hw/arm/stm32_dma.c
+@@ -1,4 +1,6 @@
+-/*-
++/*
++ * STM32F103 DMA controller, DMA1 (RM0008, chapter 13)
++ *
+  * Copyright (c) 2013
+  *
+  * Permission is hereby granted, free of charge, to any person obtaining a copy
+@@ -19,550 +21,361 @@
+  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  * THE SOFTWARE.
+  */
++
+ /*
+- * QEMU DMA controller device model
++ * A peripheral asks for a transfer with stm32_dma_request(), for as long as it has something to give or
++ * to take, and the transfer's own read or write of its data register ends the asking. Transfers are never
++ * made from inside a register access, because QEMU blocks a device from being reached twice at once.
+  */
+ 
++#include "qemu/osdep.h"
+ #include "hw/arm/stm32.h"
+ #include "hw/sysbus.h"
+ #include "hw/irq.h"
+-#include "hw/hw.h"
+-
+-//#define DEBUG_STM32_DMA
+-#ifdef DEBUG_STM32_DMA
+-
+-// NOTE: The usleep() helps the MacOS stdout from freezing when we have a lot of print out
+-#define DPRINTF(fmt, ...)                                       \
+-	do { printf("STM32_DMA: " fmt , ## __VA_ARGS__); \
+-		 usleep(1000); \
+-	} while (0)
+-#else
+-#define DPRINTF(fmt, ...)
+-#endif
+-
+-
+-/* Common interrupt status / clear registers. */
+-#define R_DMA_ISR            (0x00) //r
+-#define R_DMA_IFCR           (0x04) //w
+-
+-/* Per-stream registers. */
+-#define DMA_Stream_Count               (8)
+-#define DMA_Perstream_Reg_Num          (4)
+-#define DMA_Perstream_Reg_Size         (4)
+-#define DMA_Perstream_Reg_Total_Size   (DMA_Perstream_Reg_Num*DMA_Perstream_Reg_Size)
+-#define DMA_Stream_Reg_Total_Size      (DMA_Stream_Count*DMA_Perstream_Reg_Total_Size)
+-
+-#define DMA_Register_Count 2
+-#define DMA_Register_Size  4
+-#define DMA_Total_Size     (DMA_Register_Count*DMA_Register_Size)
+-
+-#define DMA_Reg_Total_Size             (DMA_Stream_Reg_Total_Size+DMA_Total_Size)
+-
+-
+-/* Circular mode delay */
+-#define DMA_Circular_delay 1e6
+-
+-//#define R_DMA_Sx             (0x8 / 4)
+-//#define R_DMA_Sx_COUNT           8
+-//#define R_DMA_Sx_REGS            4
+-#define R_DMA_SxCR           (0x00)
+-#define R_DMA_SxCR_EN   0x00000001
+-#define R_DMA_SxNDTR         (0x04)
+-////#define R_DMA_SxNDTR_EN 0x00000001
+-#define R_DMA_SxPAR          (0x08)
+-#define R_DMA_SxMAR          (0x0c)
+-
+-#define R_DMA_MAX            (0xd0 / 4)
+-
+-/* Inturrupts definitions */
+-#define DMA_ISR_GIF  0x0001 //Channel global inturrupt flag
+-#define DMA_ISR_TCIF 0x0002 //Channel transfer complete flag
+-#define DMA_ISR_HTIF 0x0004 //Channel half transfer flag
+-#define DMA_ISR_TEIF 0x0008 //Channel transfer error flag
+-
+-/* CR definitions */
+-// 1 bit
+-#define DMA_CCR_EN      0x0001 //Enable DMA channel
+-#define DMA_CCR_TCIE    0x0002 //Enable Transfer Complete Inturrupt
+-#define DMA_CCR_HTIE    0x0004 //Enable Half Transfer Inturrupt
+-#define DMA_CCR_TEIE    0x0008 //Enable Transfer Error Inturrupt
+-#define DMA_CCR_DIR     0x0010 //Transfer Direction (0 means Peripheral to Memory, 1 means Memory to Peripheral)
+-#define DMA_CCR_CIRC    0x0020 //Circular mode (0 for Normal and 1 for circular)
+-#define DMA_CCR_PINC    0x0040 //Peripheral increment mode
+-#define DMA_CCR_MINC    0x0080 //Memory increment mode
+-// 2 bits
+-#define DMA_CCR_PSIZE   0x0300 //Peripheral Size (0x00 for byte, 0x01 for half word, 0x02 for word)
+-#define DMA_CCR_MSIZE   0x0C00 //Memory Size     (0x00 for byte, 0x01 for half word, 0x02 for word)
+-#define DMA_CCR_PL      0x3000 //Channel Priority
+-// 1 bit
+-#define DMA_CCR_MEM2MEM 0x4000 //Memory to memory mode
+-
+-typedef struct stm32_dma_stream {
+-	qemu_irq irq;
+-
+-	uint32_t cr;
+-	uint32_t ndtr; //length & remaining bytes
+-	uint32_t par; //source
+-	uint32_t mar; //destination
+-
+-	uint32_t circular_par;    //original source for circular mode
+-	uint32_t circular_mar;    //original destination for circular mode
+-	uint32_t circular_ndtr;   //original (length & remaining bytes) for circular mode
+-} stm32_dma_stream;
+-
+-//static int msize_table[] = {1, 2, 4, 0};
+-static int msize_table[] = {1, 0, 2, 0}; //in bytes
++#include "exec/address-spaces.h"
++
++#define CHANNELS 7
++
++#define R_ISR  0x00
++#define R_IFCR 0x04
++#define R_CHANNELS 0x08
++#define CHANNEL_SIZE 20
++#define R_CCR   0
++#define R_CNDTR 4
++#define R_CPAR  8
++#define R_CMAR  12
++
++#define ISR_GIF  1
++#define ISR_TCIF 2
++#define ISR_HTIF 4
++#define ISR_TEIF 8
++
++#define CCR_EN      0x0001
++#define CCR_IE      0x000E /* TCIE, HTIE, TEIE: each in the same place as its flag */
++#define CCR_DIR     0x0010
++#define CCR_CIRC    0x0020
++#define CCR_PINC    0x0040
++#define CCR_MINC    0x0080
++#define CCR_MEM2MEM 0x4000
++#define CCR_PSIZE(ccr) (1 << MIN(((ccr) >> 8) & 3, 2)) /* in bytes */
++#define CCR_MSIZE(ccr) (1 << MIN(((ccr) >> 10) & 3, 2))
++#define CCR_PL(ccr)    (((ccr) >> 12) & 3)
++
++/* A transfer takes some clock cycles. They are made in groups, to keep the emulator fast. */
++#define NS_PER_TRANSFER 100
++#define GROUP 64
++
++typedef struct {
++    qemu_irq irq;
++    uint32_t ccr, cpar, cmar;
++    uint32_t left;      /* CNDTR */
++    uint32_t count;     /* CNDTR as the program wrote it, for circular mode */
++    uint32_t par, mar;  /* where the next transfer goes */
++    uint64_t asking;    /* a bit for each peripheral that wants a transfer */
++    bool once;          /* an event wants one transfer */
++} Channel;
+ 
+ typedef struct stm32_dma {
+-	SysBusDevice busdev;
+-	MemoryRegion iomem;
+-	struct QEMUTimer *circular_timer;
+-	uint32_t chan_circular_mode;
+-
+-	uint32_t isr; //read only
+-	uint32_t ifcr; //write only
+-	stm32_dma_stream stream[DMA_Stream_Count]; 
++    SysBusDevice busdev;
++    MemoryRegion iomem;
++    QEMUTimer *timer;
++    bool running;
++    uint32_t isr;
++    Channel channel[CHANNELS];
+ } stm32_dma;
+ 
+-qemu_irq *stm32_DMA1_irq;
+-static void stm32_dma_stream_start_once(stm32_dma *s, uint32_t stream_no, bool skip_enabled_check);
+-static void stm32_dma_stream_start_whole(stm32_dma *s, uint32_t stream_no, bool skip_enabled_check);
+-void printall(stm32_dma *s);
+-
+-static void stm32_dma_stream_circular_timer(void *opaque) {
+-	stm32_dma *s = (stm32_dma *)opaque;
+-	stm32_dma_stream *s_stream = &(s->stream[s->chan_circular_mode-1]);
+-
+-	uint64_t curr_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++static stm32_dma *dma1;
+ 
+-	stm32_dma_stream_start_once(s, s->chan_circular_mode, false);
+-
+-	if (s_stream->ndtr == 0) {
+-		//if in circular mode, reset the addreses and the length
+-		if (s_stream->cr & DMA_CCR_CIRC) {
+-			s_stream->mar = s_stream->circular_mar;
+-			s_stream->par = s_stream->circular_par;
+-			s_stream->ndtr = s_stream->circular_ndtr;
++static void update_irq(stm32_dma *s, int n)
++{
++    qemu_set_irq(s->channel[n].irq, ((s->isr >> (4 * n)) & s->channel[n].ccr & CCR_IE) != 0);
++}
+ 
+-			//Enable the chennel, Because it is disabled in stm32_dma_stream_start_once
+-			s_stream->cr |= DMA_CCR_EN;
+-		}
+-	}
++static void set_flags(stm32_dma *s, int n, uint32_t flags)
++{
++    s->isr |= (flags | ISR_GIF) << (4 * n);
++    update_irq(s, n);
++}
+ 
+-	if ((s_stream->cr & DMA_CCR_EN) != 0)
+-		timer_mod(s->circular_timer, curr_time + DMA_Circular_delay);
++/*
++ * Peripheral registers are 32 bits wide on the bus. A narrower write appears in every byte or half of the
++ * word, and a narrower read takes its part of it (RM0008, 13.3.4).
++ */
++static bool move(uint32_t addr, uint32_t *value, int size, bool write)
++{
++    uint8_t bytes[4];
++    MemTxResult result;
++
++    addr &= ~(size - 1);
++    if (addr >= 0x40000000 && addr < 0x50000000) {
++        if (write) {
++            stl_le_p(bytes, size == 1 ? (*value & 0xFF) * 0x01010101 : size == 2 ? (*value & 0xFFFF) * 0x10001 : *value);
++        }
++        result = address_space_rw(&address_space_memory, addr & ~3, MEMTXATTRS_UNSPECIFIED, bytes, 4, write);
++        if (!write) {
++            *value = extract32(ldl_le_p(bytes), 8 * (addr & 3), 8 * size);
++        }
++    } else {
++        if (write) {
++            stn_le_p(bytes, size, *value);
++        }
++        result = address_space_rw(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED, bytes, size, write);
++        if (!write) {
++            *value = ldn_le_p(bytes, size);
++        }
++    }
++    return result == MEMTX_OK;
+ }
+ 
+-//Find the channel from destination address
+-static int dma_find_channel(stm32_dma *s, uint32_t address, uint8_t search_in_dest) {
+-	uint32_t reg_contents;
+-	uint32_t i;
++static void transfer(stm32_dma *s, int n)
++{
++    Channel *c = &s->channel[n];
++    int psize = CCR_PSIZE(c->ccr), msize = CCR_MSIZE(c->ccr);
++    bool from_memory = c->ccr & CCR_DIR;
++    uint32_t value = 0;
++
++    c->once = false;
++    if (!move(from_memory ? c->mar : c->par, &value, from_memory ? msize : psize, false) ||
++        !move(from_memory ? c->par : c->mar, &value, from_memory ? psize : msize, true)) {
++        c->ccr &= ~CCR_EN;
++        set_flags(s, n, ISR_TEIF);
++        return;
++    }
++    c->par += c->ccr & CCR_PINC ? psize : 0;
++    c->mar += c->ccr & CCR_MINC ? msize : 0;
++    c->left--;
++    if (c->left == c->count / 2) {
++        set_flags(s, n, ISR_HTIF);
++    }
++    if (c->left == 0) {
++        if (c->ccr & CCR_CIRC) {
++            c->left = c->count;
++            c->par = c->cpar;
++            c->mar = c->cmar;
++        }
++        set_flags(s, n, ISR_TCIF);
++    }
++}
+ 
+-	for (i=0; i<DMA_Stream_Count; i++) {
+-		if (search_in_dest != 0) { //Not zero
+-			reg_contents = s->stream[i].mar;
+-		} else { //Zero
+-			reg_contents = s->stream[i].par;
+-		}
++static bool is_ready(const Channel *c)
++{
++    return (c->ccr & CCR_EN) && c->left && (c->asking || c->once || (c->ccr & CCR_MEM2MEM));
++}
+ 
+-		if (reg_contents == address) {
+-			return i+1; //We start the index fom zero and zero is not a valid dma channel
+-		}
+-	}
++/* The channel to serve first: the highest priority, then the lowest number. */
++static int next_ready(stm32_dma *s)
++{
++    int best = -1;
++
++    for (int n = 0; n < CHANNELS; n++) {
++        if (is_ready(&s->channel[n]) && (best < 0 || CCR_PL(s->channel[n].ccr) > CCR_PL(s->channel[best].ccr))) {
++            best = n;
++        }
++    }
++    return best;
++}
+ 
+-	return -1;
++static void plan(stm32_dma *s, int transfers)
++{
++    if (!s->running && !timer_pending(s->timer)) {
++        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + transfers * NS_PER_TRANSFER);
++    }
+ }
+ 
+-void printall(stm32_dma *s) {
+-    uint32_t i;
+-	for (i=0; i<DMA_Stream_Count; i++) {
+-		printf("ch%d: %08x\n", i , s->stream[i].par);
+-	}
++static void run(void *opaque)
++{
++    stm32_dma *s = opaque;
++    int done = 0, n;
++
++    if (s->running) {
++        return;
++    }
++    s->running = true;
++    while (done < GROUP && (n = next_ready(s)) >= 0) {
++        transfer(s, n);
++        done++;
++    }
++    s->running = false;
++    if (next_ready(s) >= 0) {
++        plan(s, done);
++    }
+ }
+ 
+-/* Inturrupt routines */
+-static void dma_irq_handler(void *opaque, int n, int level) {
+-	int channel;
+-	stm32_dma *s = (stm32_dma *) opaque;
+-
+-	/*printall(s);*/
+-
+-	switch (level) {
+-		case 0x00: //Reset the level
+-			channel = -2;
+-		break;
+-
+-		case 0x10: //USART 1 Read
+-			channel = dma_find_channel(s, 0x40013800+0x04, 1);
+-			if (channel == -1) {
+-				hw_error("Cant Find channel for USART1 RX\n");
+-				exit(1);
+-			}
+-		break;
+-
+-		case 0x11: //USART 1 Write
+-			channel = dma_find_channel(s, 0x40013800+0x04, 0);
+-			if (channel == -1) {
+-				hw_error("Cant Find channel for USART1 TX\n");
+-				exit(1);
+-			}
+-		break;
+-
+-	    default:
+-	        hw_error("Invalid level");
+-	}
+-
+-	if (channel == -1) {
+-		hw_error("Cant Find channel for USART1 RX\n");
+-		exit(1);
+-	} if (channel == -2) {
+-		//Nothing to do
+-	} else {
+-		stm32_dma_stream_start_once(s, channel, false);
+-		//printf("Done transfer to channel %d\n", channel);
+-	}
++/* PUBLIC FUNCTIONS. A channel's number is the one in the manual, from 1. */
+ 
++void stm32_dma_request(int channel, stm32_periph_t from, bool asks)
++{
++    if (!dma1) {
++        return;
++    }
++    Channel *c = &dma1->channel[channel - 1];
++
++    c->asking = deposit64(c->asking, from, 1, asks);
++    if (asks && is_ready(c)) {
++        plan(dma1, 1);
++    }
+ }
+ 
+-/* Start a DMA transfer for a given stream. */
+-static void
+-stm32_dma_stream_start_once(stm32_dma *s, uint32_t stream_no, bool skip_enabled_check)
++void stm32_dma_request_once(int channel)
+ {
+-	uint32_t src,dest,src_size,dest_size;
+-	uint8_t buf[2];
+-	stm32_dma_stream *s_stream = &(s->stream[stream_no-1]);
+-	int psize = msize_table[(s_stream->cr >> 8) & 0x3];
+-	int msize = msize_table[(s_stream->cr >> 10) & 0x3];
+-
+-	DPRINTF("%s: stream: %d\n", __func__, stream_no);
+-
+-	if (psize == 0 || msize == 0) {
+-		hw_error("Error: Halfword is NOT implemented or invalid size!\n");
+-		return;
+-	}
+-
+-	if (skip_enabled_check == false) {
+-		if (s_stream->cr & DMA_CCR_EN) { //Channel enabled
+-		} else {
+-			//printf("Warning: skipping DMA transfer because channel %zu isnt enabled!\n", stream_no);
+-			return;
+-		}
+-	}
+-
+-	if (s_stream->cr & DMA_CCR_DIR) {
+-		src = s_stream->mar;
+-		dest = s_stream->par;
+-
+-		src_size = msize;
+-		dest_size = psize;
+-	} else { //peripheral to memory OR memort to memory
+-		src = s_stream->par;
+-		dest = s_stream->mar;
+-
+-		src_size = psize;
+-		dest_size = msize;
+-	}
+-
+-	/* XXX Skip USART, as pacing control is not yet in place. */
+-	/*if (s->par == 0x40011004) {
+-		qemu_log_mask(LOG_UNIMP, "stm32 dma: skipping USART\n");
+-		return;
+-	}*/
+-
+-	DPRINTF("%s: transferring from 0x%08x - %d byte(s) to 0x%08x - %d byte(s)\n", __func__, src,
+-		          src_size, dest, dest_size);
+-
+-	s_stream->ndtr--;
+-	cpu_physical_memory_read(src, buf, src_size); //read from peripheral
+-	cpu_physical_memory_write(dest, buf, dest_size); //write to memory
+-
+-	if (s_stream->cr & DMA_CCR_PINC)
+-		s_stream->par += psize;
+-
+-	if (s_stream->cr & DMA_CCR_MINC) {
+-		s_stream->mar += msize;
+-	}
+-
+-	if (s_stream->ndtr == 0) {
+-		/* Transfer complete. */
+-
+-		if ((s_stream->cr & DMA_CCR_CIRC) == 0) {
+-			//Disable the stream
+-			s_stream->cr &= ~DMA_CCR_EN;
+-		}
+-
+-		//Set Transfer complete flag
+-		s->isr |= (DMA_ISR_TCIF << ((stream_no-1) * 4));
+-
+-		if (s_stream->cr & DMA_CCR_TCIE) {
+-			if ((s_stream->cr & DMA_CCR_CIRC) == 0) {
+-				//Do the actual interrupt
+-				qemu_irq_pulse(s->stream[stream_no-1].irq);
+-			} else {
+-				printf("Warning: Skipping an inturrupt, because the inturrupt with circular mode will crash the emulator");
+-			}
+-		}
+-
+-		//printf("DMA channel %zu Transfer Completed!\n", stream_no);
+-
+-	}
++    if (dma1 && (dma1->channel[channel - 1].ccr & CCR_EN)) {
++        dma1->channel[channel - 1].once = true;
++        plan(dma1, 1);
++    }
+ }
+ 
+-/* Start a DMA Whole transfer for a given stream. */
+-static void
+-stm32_dma_stream_start_whole(stm32_dma *s, uint32_t stream_no, bool skip_enabled_check)
++void stm32_dma_run_now(void)
+ {
+-	while(s->stream[stream_no-1].ndtr != 0) {
+-		stm32_dma_stream_start_once(s, stream_no, skip_enabled_check);
+-	}
++    if (dma1) {
++        run(dma1);
++    }
++}
+ 
++bool stm32_dma_interrupts(int channel)
++{
++    return dma1 && ((dma1->isr >> (4 * (channel - 1))) & dma1->channel[channel - 1].ccr & CCR_IE);
+ }
+ 
+-/* Per-stream read. */
+-static uint32_t
+-stm32_dma_stream_read(stm32_dma_stream *s, int stream_no, uint32_t reg)
++/* REGISTERS */
++
++static uint32_t read_register(stm32_dma *s, hwaddr addr)
+ {
+-	DPRINTF("\n\nSTREAM READ! %d %d\n\n", stream_no, reg);
+-	switch (reg) {
+-	case R_DMA_SxCR:
+-		DPRINTF("   %s: stream: %d, register CR\n", __func__, stream_no);
+-		return s->cr;
+-	case R_DMA_SxNDTR:
+-		DPRINTF("   %s: stream: %d, register NDTR (UNIMPLEMENTED)\n", __func__, stream_no);
+-		qemu_log_mask(LOG_UNIMP, "stm32 dma unimp read reg NDTR\n");
+-		return 0;
+-	case R_DMA_SxPAR:
+-		DPRINTF("   %s: stream: %d, register PAR (UNIMPLEMENTED)\n", __func__, stream_no);
+-		qemu_log_mask(LOG_UNIMP, "stm32 dma unimp read reg PAR\n");
+-		return 0;
+-	case R_DMA_SxMAR:
+-		DPRINTF("   %s: stream: %d, register M0AR (UNIMPLEMENTED)\n", __func__, stream_no);
+-		qemu_log_mask(LOG_UNIMP, "stm32 dma unimp read reg M0AR\n");
+-		return 0;
+-	default:
+-		DPRINTF("   %s: stream: %d, register 0x%02x\n", __func__, stream_no, reg<<2);
+-		qemu_log_mask(LOG_UNIMP, "stm32 dma unimp read stream reg 0x%02x\n",
+-		  (unsigned int)reg<<2);
+-	}
+-	return 0;
++    if (addr == R_ISR) {
++        return s->isr;
++    }
++    if (addr >= R_CHANNELS && addr < R_CHANNELS + CHANNELS * CHANNEL_SIZE) {
++        Channel *c = &s->channel[(addr - R_CHANNELS) / CHANNEL_SIZE];
++
++        switch ((addr - R_CHANNELS) % CHANNEL_SIZE) {
++        case R_CCR:   return c->ccr;
++        case R_CNDTR: return c->left;
++        case R_CPAR:  return c->cpar;
++        case R_CMAR:  return c->cmar;
++        }
++    }
++    return 0; /* IFCR, and the gaps */
+ }
+ 
+-/* Register read. */
+-static uint64_t
+-stm32_dma_read(void *arg, hwaddr addr, unsigned int size)
++static void write_register(stm32_dma *s, hwaddr addr, uint32_t value)
+ {
+-	stm32_dma *s = arg;
+-	int offset = addr & 0x3;
+-	uint64_t result;
+-	int stream_no = (addr - 8) >> (DMA_Perstream_Reg_Total_Size/DMA_Perstream_Reg_Size);
+-
+-	DPRINTF("%s: addr: 0x%llx, size:%d...\n", __func__, addr, size);
+-
+-	if (size != 4) {
+-		hw_error("stm32 crc only supports 4-byte reads\n");
+-		return 0;
+-	}
+-
+-	if (offset != 0) {
+-		hw_error("stm32 dma: Adreess is not 4 byte Alligned write!\n");
+-	}
+-
+-	if (addr >= R_DMA_MAX) {
+-		hw_error("invalid read stm32 dma register 0x%02x\n",
+-					  (unsigned int)addr << 2);
+-		result = 0;
+-	} else {
+-		switch(addr) {
+-		case R_DMA_ISR:
+-			DPRINTF("   %s: register ISR\n", __func__);
+-			result = s->isr;
+-			break;
+-		case R_DMA_IFCR:
+-			DPRINTF("   %s: register IFCR\n", __func__);
+-			result = s->ifcr;
+-			break;
+-
+-		default:
+-			/* Only per-stream registers remain. */
+-			result = stm32_dma_stream_read(&s->stream[stream_no], stream_no, (addr - DMA_Total_Size) % DMA_Perstream_Reg_Total_Size);
+-			break;
+-		}
+-	}
+-
+-	DPRINTF("    %s: result:0x%llx\n", __func__, result);
+-	return result;
++    if (addr == R_IFCR) {
++        for (int n = 0; n < CHANNELS; n++) {
++            uint32_t clear = (value >> (4 * n)) & 15;
++
++            if (clear & ISR_GIF) {
++                clear = 15;
++            }
++            s->isr &= ~(clear << (4 * n));
++            if (!((s->isr >> (4 * n)) & (ISR_TCIF | ISR_HTIF | ISR_TEIF))) {
++                s->isr &= ~(ISR_GIF << (4 * n));
++            }
++            update_irq(s, n);
++        }
++        return;
++    }
++    if (addr < R_CHANNELS || addr >= R_CHANNELS + CHANNELS * CHANNEL_SIZE) {
++        return;
++    }
++
++    int n = (addr - R_CHANNELS) / CHANNEL_SIZE;
++    Channel *c = &s->channel[n];
++
++    switch ((addr - R_CHANNELS) % CHANNEL_SIZE) {
++    case R_CCR:
++        if ((value & CCR_EN) && !(c->ccr & CCR_EN)) {
++            c->par = c->cpar;
++            c->mar = c->cmar;
++            c->once = false;
++        }
++        c->ccr = value & 0x7FFF;
++        update_irq(s, n);
++        if (is_ready(c)) {
++            plan(s, 1);
++        }
++        break;
++    /* These can't be changed while the channel is on. */
++    case R_CNDTR:
++        if (!(c->ccr & CCR_EN)) {
++            c->left = c->count = value & 0xFFFF;
++        }
++        break;
++    case R_CPAR:
++        if (!(c->ccr & CCR_EN)) {
++            c->cpar = value;
++        }
++        break;
++    case R_CMAR:
++        if (!(c->ccr & CCR_EN)) {
++            c->cmar = value;
++        }
++        break;
++    }
+ }
+ 
+-/* Per-stream register write. */
+-static void
+-stm32_dma_stream_write(stm32_dma_stream *s, stm32_dma *s_o, int stream_no, uint32_t addr, uint32_t data)
++static uint64_t stm32_dma_read(void *opaque, hwaddr addr, unsigned size)
+ {
+-	uint64_t curr_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+-
+-	switch (addr) {
+-	case R_DMA_SxCR:
+-		DPRINTF("%s: stream: %d, register CR, data:0x%x\n", __func__, stream_no, data);
+-		if ((s->cr & DMA_CCR_EN) == 0 && (data & DMA_CCR_EN) != 0) {
+-			if ((data & DMA_CCR_MEM2MEM) != 0) {
+-				//Do the whole stream only in memory to memory mode
+-				//Here, stream_no is starting from zero, and stm32_dma_stream_start_whole is expecting 1 or more
+-				stm32_dma_stream_start_whole(s_o, stream_no+1, true);
+-			} else if (data & DMA_CCR_CIRC) {
+-				//Continuosly transfer in dma circular mode
+-				if (data & DMA_CCR_DIR)
+-					hw_error("stm32 dma Circular mode is not supported in Memory to Peripheral mode\n");
+-
+-				if (s_o->chan_circular_mode != 0)
+-					hw_error("stm32 dma Circular mode: Currently only one channel supports circular mode!\n");
+-
+-				s_o->chan_circular_mode = stream_no+1;
+-				timer_mod(s_o->circular_timer, curr_time + DMA_Circular_delay);
+-			}
+-		}
+-		s->cr = data;
+-		break;
+-	case R_DMA_SxNDTR:
+-		DPRINTF("%s: stream: %d, register NDTR, data:0x%x\n", __func__, stream_no, data);
+-		if (s->cr & DMA_CCR_EN) {
+-			hw_error("stm32 dma write to NDTR while enabled\n");
+-			return;
+-		}
+-		s->ndtr = s->circular_ndtr = data;
+-		break;
+-	case R_DMA_SxPAR:
+-		DPRINTF("%s: stream: %d, register PAR, data:0x%x\n", __func__, stream_no, data);
+-		s->par = s->circular_par = data;
+-		break;
+-	case R_DMA_SxMAR:
+-		DPRINTF("%s: stream: %d, register MAR, data:0x%x\n", __func__, stream_no, data);
+-		s->mar = s->circular_mar = data;
+-		break;
+-	}
++    return extract32(read_register(opaque, addr & ~3), 8 * (addr & 3), 8 * size);
+ }
+ 
+-/* Register write. */
+-static void
+-stm32_dma_write(void *arg, hwaddr addr, uint64_t data, unsigned int size)
++static void stm32_dma_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+ {
+-	stm32_dma *s = arg;
+-	int offset = addr & 0x3;
+-	int stream_no = (addr - 8) >> (DMA_Perstream_Reg_Total_Size/DMA_Perstream_Reg_Size);
+-	// Using the following variable prevents "comparison of unsigned expression >= 0 is always true"
+-	// compile error. This is a hack, but there does not seem to be a better way
+-	// without either disabling the warning altogether, or removing the check.
+-	// See: https://stackoverflow.com/questions/7542857/suppress-comparison-always-true-warning-for-macros
+-	hwaddr r_dma_isr = R_DMA_ISR;
+-
+-	(void)offset;
+-
+-	/* XXX Check DMA peripheral clock enable. */
+-	if (size != 4) {
+-		hw_error("stm32 dma only supports 4-byte writes\n");
+-		return;
+-	}
+-
+-	if (offset != 0) {
+-		hw_error("stm32 dma: Adreess is not 4 byte Alligned write!\n");
+-	}
+-
+-	switch(addr) {
+-		case R_DMA_ISR:
+-		DPRINTF("%s: register ISR (READ-ONLY), data: 0x%llx\n", __func__, data);
+-		hw_error("stm32 dma: invalid write to ISR\n");
+-		break;
+-	case R_DMA_IFCR:
+-		DPRINTF("%s: register IFCR, data: 0x%llx\n", __func__, data);
+-		// Any interrupt clear write to stream x clears all interrupts for that stream
+-		s->ifcr = data;
+-		break;
+-	default:
+-		if (addr >= r_dma_isr && addr < DMA_Reg_Total_Size) {
+-			//printf("Write to stream %d\n", stream_no);
+-			stm32_dma_stream_write(&s->stream[stream_no], s, stream_no, (addr - DMA_Total_Size) % DMA_Perstream_Reg_Total_Size, data);
+-		} else {
+-			hw_error("stm32 dma unimpl write reg 0x%08x\n", (unsigned int)addr);
+-		}
+-	}
++    write_register(opaque, addr & ~3, deposit32(read_register(opaque, addr & ~3), 8 * (addr & 3), 8 * size, value));
+ }
+ 
+ static const MemoryRegionOps stm32_dma_ops = {
+-	.read = stm32_dma_read,
+-	.write = stm32_dma_write,
+-	.endianness = DEVICE_NATIVE_ENDIAN,
+-	.impl = {
+-		.min_access_size = 1,
+-		.max_access_size = 4,
+-	}
++    .read = stm32_dma_read,
++    .write = stm32_dma_write,
++    .endianness = DEVICE_NATIVE_ENDIAN,
++    .impl = { .min_access_size = 1, .max_access_size = 4 },
+ };
+ 
+-static void
+-stm32_dma_init(Object *obj)
++static void stm32_dma_init(Object *obj)
+ {
+-    SysBusDevice *dev= SYS_BUS_DEVICE(obj);
+-	stm32_dma *s = STM32_DMA(dev);
+-	int i;
+-
+-	memory_region_init_io(&s->iomem, OBJECT(s), &stm32_dma_ops, s, "dma", 0x400);
+-	sysbus_init_mmio(dev, &s->iomem);
+-
+-	for (i = 0; i < DMA_Stream_Count; i++) {
+-		sysbus_init_irq(dev, &s->stream[i].irq);
+-	}
+-
+-	stm32_DMA1_irq = qemu_allocate_irqs(dma_irq_handler, (void *)s, 1);
+-
+-	s->circular_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *)stm32_dma_stream_circular_timer, s);
+-
+-	return ;
++    SysBusDevice *dev = SYS_BUS_DEVICE(obj);
++    stm32_dma *s = STM32_DMA(dev);
++
++    memory_region_init_io(&s->iomem, OBJECT(s), &stm32_dma_ops, s, "dma", 0x400);
++    sysbus_init_mmio(dev, &s->iomem);
++    for (int n = 0; n < CHANNELS; n++) {
++        sysbus_init_irq(dev, &s->channel[n].irq);
++    }
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, run, s);
++    dma1 = s;
+ }
+ 
+-static void
+-stm32_dma_reset_enter(Object *obj, ResetType type)
++static void stm32_dma_reset_enter(Object *obj, ResetType type)
+ {
+-	stm32_dma *s = STM32_DMA(obj);
+-
+-	memset(&s->ifcr, 0, sizeof(s->ifcr));
++    stm32_dma *s = STM32_DMA(obj);
+ 
+-	s->chan_circular_mode = 0;
++    timer_del(s->timer);
++    s->isr = 0;
++    for (int n = 0; n < CHANNELS; n++) {
++        qemu_irq irq = s->channel[n].irq;
+ 
+-	int i;
+-	for (i=0; i < DMA_Stream_Count; i++) {
+-		qemu_irq save = s->stream[i].irq;
+-		memset(&s->stream[i], 0, sizeof(stm32_dma_stream));
+-		s->stream[i].irq = save;
+-	}
++        s->channel[n] = (Channel){ .irq = irq };
++        update_irq(s, n);
++    }
+ }
+-/*
+-static Property stm32_dma_properties[] = {
+-	DEFINE_PROP_END_OF_LIST(),
+-};
+-*/
+-static void
+-stm32_dma_class_init(ObjectClass *klass, void *data)
++
++static void stm32_dma_class_init(ObjectClass *klass, void *data)
+ {
+-	//DeviceClass *dc = DEVICE_CLASS(klass);
+-	ResettablePhases rp;
+-	//SysBusDeviceClass *sc = SYS_BUS_DEVICE_CLASS(klass);
+-	//sc->init = stm32_dma_init;
+-	//TODO: fix this: dc->no_user = 1;
+-	//dc->props = stm32_dma_properties;
+-	ResettableClass *rc = RESETTABLE_CLASS(klass);
++    ResettablePhases rp;
++    ResettableClass *rc = RESETTABLE_CLASS(klass);
++
+     resettable_class_set_parent_phases(rc, stm32_dma_reset_enter, NULL, NULL, &rp);
+ }
+ 
+-static const TypeInfo
+-stm32_dma_info = {
+-	.name          = "stm32_dma",
+-	.parent        = TYPE_SYS_BUS_DEVICE,
+-	.instance_size = sizeof(stm32_dma),
+-	.instance_init = stm32_dma_init,
+-	.class_init    = stm32_dma_class_init,
++static const TypeInfo stm32_dma_info = {
++    .name = TYPE_STM32_DMA,
++    .parent = TYPE_SYS_BUS_DEVICE,
++    .instance_size = sizeof(stm32_dma),
++    .instance_init = stm32_dma_init,
++    .class_init = stm32_dma_class_init,
+ };
+ 
+-static void
+-stm32_dma_register_types(void)
++static void stm32_dma_register_types(void)
+ {
+-	type_register_static(&stm32_dma_info);
++    type_register_static(&stm32_dma_info);
+ }
+ 
+ type_init(stm32_dma_register_types)
 diff --git a/hw/arm/stm32_f103c8_picsimlab_new.c b/hw/arm/stm32_f103c8_picsimlab_new.c
 index 221301e..7b17363 100644
 --- a/hw/arm/stm32_f103c8_picsimlab_new.c
@@ -36,10 +1197,28 @@ index 221301e..7b17363 100644
        switch (cfg & 0x0FFF)
        {
 diff --git a/hw/arm/stm32_i2c.c b/hw/arm/stm32_i2c.c
-index ca3cf24..a34ac23 100644
+index ca3cf24..bda17d5 100644
 --- a/hw/arm/stm32_i2c.c
 +++ b/hw/arm/stm32_i2c.c
-@@ -220,6 +220,9 @@ static void stm32_i2c_byte_done(void *opaque)
+@@ -133,6 +133,17 @@ typedef struct stm32_i2c_state {
+  * an interrupt-related flag is updated.
+  */
+ static void stm32_i2c_update_irq(stm32_i2c_state *s) {
++    uint16_t sr1 = s->regs[R_I2C_SR1];
++    bool dma = (s->regs[R_I2C_CR2] & R_I2C_CR2_DMAEN_BIT) &&
++               !(sr1 & (R_I2C_SR1_SB_BIT | R_I2C_SR1_ADDR_BIT));
++    bool sends = s->regs[R_I2C_SR2] & R_I2C_SR2_TRA_BIT;
++
++    if (s->periph == STM32_I2C1 || s->periph == STM32_I2C2) {
++        int first = s->periph == STM32_I2C1 ? 6 : 4;
++        stm32_dma_request(first, s->periph, dma && sends && (sr1 & R_I2C_SR1_TxE_BIT));
++        stm32_dma_request(first + 1, s->periph, dma && !sends && (sr1 & R_I2C_SR1_RxNE_BIT));
++    }
++
+     int new_err_irq_level = 0;
+     if (s->regs[R_I2C_CR2] & R_I2C_CR2_ITERREN_BIT) {
+         new_err_irq_level =  (s->regs[R_I2C_SR1]  & R_I2C_SR1_BERR_BIT)
+@@ -220,6 +231,9 @@ static void stm32_i2c_byte_done(void *opaque)
  {
      stm32_i2c_state *s = opaque;
  
@@ -49,7 +1228,7 @@ index ca3cf24..a34ac23 100644
      s->regs[R_I2C_SR1] |= s->done;
      s->done = 0;
      stm32_i2c_update_irq(s);
-@@ -311,9 +314,6 @@ stm32_i2c_read(void *arg, hwaddr offset, unsigned size)
+@@ -311,9 +325,6 @@ stm32_i2c_read(void *arg, hwaddr offset, unsigned size)
             stm32_i2c_receive(s);
             stm32_i2c_update_irq(s);
         break;
@@ -59,7 +1238,7 @@ index ca3cf24..a34ac23 100644
      }
      if(s->needstop){ 
          stm32_i2c_stop(s);
-@@ -373,8 +373,14 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
+@@ -373,8 +384,14 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
          break;
      case R_I2C_DR:
          if (s->regs[R_I2C_SR1] & R_I2C_SR1_SB_BIT) {
@@ -76,7 +1255,7 @@ index ca3cf24..a34ac23 100644
                 s->regs[R_I2C_SR2] &= ~R_I2C_SR2_TRA_BIT;
                 s->regs[R_I2C_SR1] &= ~(R_I2C_SR1_RxNE_BIT | R_I2C_SR1_BTF_BIT);
                 stm32_i2c_byte_start(s, R_I2C_SR1_ADDR_BIT);
-@@ -387,14 +393,18 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
+@@ -387,14 +404,18 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
             }
          }
          else{
@@ -97,7 +1276,7 @@ index ca3cf24..a34ac23 100644
  
      default:
          if (offset < ARRAY_SIZE(s->regs)) {
-@@ -419,6 +429,13 @@ stm32_i2c_reset_enter(Object *obj, ResetType type)
+@@ -419,6 +440,13 @@ stm32_i2c_reset_enter(Object *obj, ResetType type)
  //    s->regs[R_SR] = R_SR_RESET;
        s->clrseq = 0;
        s->needstop = 0;
@@ -112,10 +1291,59 @@ index ca3cf24..a34ac23 100644
  
  
 diff --git a/hw/arm/stm32_rcc.c b/hw/arm/stm32_rcc.c
-index 4e0452d..49ddb28 100644
+index 4e0452d..41bec3b 100644
 --- a/hw/arm/stm32_rcc.c
 +++ b/hw/arm/stm32_rcc.c
-@@ -821,6 +821,15 @@ uint32_t stm32_rcc_get_periph_freq(
+@@ -287,6 +287,7 @@ struct Stm32Rcc {
+         RCC_CFGR_PLLSRC,
+         RCC_CFGR_PPRE1,
+         RCC_CFGR_PPRE2,
++        RCC_CFGR_ADCPRE,
+         RCC_CFGR_HPRE,
+         RCC_CFGR_SW,
+         RTC_SEL;
+@@ -397,6 +398,7 @@ static uint32_t stm32_rcc_RCC_CFGR_read(Stm32Rcc *s)
+     return (s->RCC_CFGR_PLLMUL << RCC_CFGR_PLLMUL_START) |
+            (s->RCC_CFGR_PLLXTPRE << RCC_CFGR_PLLXTPRE_BIT) |
+            (s->RCC_CFGR_PLLSRC << RCC_CFGR_PLLSRC_BIT) |
++           (s->RCC_CFGR_ADCPRE << RCC_CFGR_ADCPRE_START) |
+            (s->RCC_CFGR_PPRE2 << RCC_CFGR_PPRE2_START) |
+            (s->RCC_CFGR_PPRE1 << RCC_CFGR_PPRE1_START) |
+            (s->RCC_CFGR_HPRE << RCC_CFGR_HPRE_START) |
+@@ -454,15 +456,20 @@ static void stm32_rcc_RCC_CFGR_write(Stm32Rcc *s, uint32_t new_value, bool init)
+     if(s->RCC_CFGR_PPRE2 < 0x4) {
+         clktree_set_scale(s->PCLK2, 1, 1);
+     } else {
+-        clktree_set_scale(s->PCLK2, 1, 2 * (s->RCC_CFGR_PPRE2 - 3));
++        clktree_set_scale(s->PCLK2, 1, 1 << (s->RCC_CFGR_PPRE2 - 3));
+     }
+ 
++    /* ADCPRE: 2, 4, 6 or 8 */
++    s->RCC_CFGR_ADCPRE = (new_value & RCC_CFGR_ADCPRE_MASK) >> RCC_CFGR_ADCPRE_START;
++    clktree_set_scale(s->PERIPHCLK[STM32_ADC1], 1, 2 * (s->RCC_CFGR_ADCPRE + 1));
++    clktree_set_scale(s->PERIPHCLK[STM32_ADC2], 1, 2 * (s->RCC_CFGR_ADCPRE + 1));
++
+     /* PPRE1 */
+     s->RCC_CFGR_PPRE1 = (new_value & RCC_CFGR_PPRE1_MASK) >> RCC_CFGR_PPRE1_START;
+     if(s->RCC_CFGR_PPRE1 < 4) {
+         clktree_set_scale(s->PCLK1, 1, 1);
+     } else {
+-        clktree_set_scale(s->PCLK1, 1, 2 * (s->RCC_CFGR_PPRE1 - 3));
++        clktree_set_scale(s->PCLK1, 1, 1 << (s->RCC_CFGR_PPRE1 - 3));
+     }
+ 
+     /* HPRE */
+@@ -470,7 +477,8 @@ static void stm32_rcc_RCC_CFGR_write(Stm32Rcc *s, uint32_t new_value, bool init)
+     if(s->RCC_CFGR_HPRE < 8) {
+         clktree_set_scale(s->HCLK, 1, 1);
+     } else {
+-        clktree_set_scale(s->HCLK, 1, 2 * (s->RCC_CFGR_HPRE - 7));
++        /* 2, 4, 8, 16, then 64 to 512: there is no 32 */
++        clktree_set_scale(s->HCLK, 1, 1 << (s->RCC_CFGR_HPRE - (s->RCC_CFGR_HPRE < 12 ? 7 : 6)));
+     }
+ 
+     /* SW */
+@@ -821,6 +829,15 @@ uint32_t stm32_rcc_get_periph_freq(
      return clktree_get_output_freq(clk);
  }
  
@@ -131,6 +1359,262 @@ index 4e0452d..49ddb28 100644
  void stm32_RCC_CSR_write(Stm32Rcc *s, uint32_t new_value, bool init)
  {
      s->RCC_CSR_LPWRRSTFb = new_value >> RCC_CSR_LPWRRSTF_BIT;
+diff --git a/hw/char/stm32_uart.c b/hw/char/stm32_uart.c
+index 996580e..2411836 100644
+--- a/hw/char/stm32_uart.c
++++ b/hw/char/stm32_uart.c
+@@ -48,6 +48,7 @@
+ #define USART_SR_TXE_BIT 7
+ #define USART_SR_TC_BIT 6
+ #define USART_SR_RXNE_BIT 5
++#define USART_SR_IDLE_BIT 4
+ #define USART_SR_ORE_BIT 3
+ 
+ #define USART_DR_OFFSET 0x04
+@@ -62,6 +63,7 @@
+ #define USART_CR1_TXEIE_BIT 7
+ #define USART_CR1_TCIE_BIT 6
+ #define USART_CR1_RXNEIE_BIT 5
++#define USART_CR1_IDLEIE_BIT 4
+ #define USART_CR1_TE_BIT 3
+ #define USART_CR1_RE_BIT 2
+ 
+@@ -108,8 +110,17 @@ struct Stm32Uart {
+ 
+   bool sr_read_since_ore_set;
+ 
++  uint32_t USART_SR_IDLE;
++  bool sr_read_since_idle_set;
++  /* A byte is being sent. Not the same as TC being 0, which a program can also do by clearing it. */
++  bool transmitting;
++
+   uint8_t rx_fifo[256];
+   unsigned rx_head, rx_count;
++  /* Bytes come in one at a time, each in its own time. */
++  int64_t rx_free_at;
++  bool rx_active;
++  struct QEMUTimer *rx_next_timer;
+ 
+   /* Indicates whether the USART is currently receiving a byte. */
+   bool receiving;
+@@ -117,7 +128,6 @@ struct Stm32Uart {
+   /* Timers used to simulate a delay corresponding to the baud rate. */
+   struct QEMUTimer *rx_timer;
+   struct QEMUTimer *tx_timer;
+-  struct QEMUTimer *tx_dma_timer;
+ 
+   CharBackend chr;
+ 
+@@ -172,6 +182,21 @@ static void stm32_uart_clk_irq_handler(void *opaque, int n, int level) {
+   }
+ }
+ 
++/* DMA1's channels for USART1 to USART3: transmit and receive */
++static const int stm32_uart_dma_channels[][2] = { { 4, 5 }, { 7, 6 }, { 2, 3 } };
++
++static void stm32_uart_update_dma(Stm32Uart *s) {
++  if (s->periph < STM32_UART1 || s->periph > STM32_UART3) {
++    return;
++  }
++  const int *channels = stm32_uart_dma_channels[s->periph - STM32_UART1];
++
++  stm32_dma_request(channels[0], s->periph, (s->USART_CR3 & USART_CR3_DMAT_BIT) &&
++                    s->USART_CR1_UE && s->USART_CR1_TE && s->USART_SR_TXE);
++  stm32_dma_request(channels[1], s->periph, (s->USART_CR3 & USART_CR3_DMAR_BIT) &&
++                    s->USART_CR1_UE && s->USART_CR1_RE && s->USART_SR_RXNE);
++}
++
+ /* Routine which updates the USART's IRQ.  This should be called whenever
+  * an interrupt-related flag is updated.
+  */
+@@ -180,7 +205,10 @@ static void stm32_uart_update_irq(Stm32Uart *s) {
+   int new_irq_level =
+       (s->USART_CR1_TCIE & s->USART_SR_TC) |
+       (s->USART_CR1_TXEIE & s->USART_SR_TXE) |
+-      (s->USART_CR1_RXNEIE & (s->USART_SR_ORE | s->USART_SR_RXNE));
++      (s->USART_CR1_RXNEIE & (s->USART_SR_ORE | s->USART_SR_RXNE)) |
++      (extract32(s->USART_CR1, USART_CR1_IDLEIE_BIT, 1) & s->USART_SR_IDLE);
++
++  stm32_uart_update_dma(s);
+ 
+   /* Only trigger an interrupt if the IRQ level changes.  We probably could
+    * set the level regardless, but we will just check for good measure.
+@@ -198,6 +226,7 @@ static void stm32_uart_tx_complete(Stm32Uart *s) {
+   if (s->USART_SR_TXE == 1) {
+     /* If the buffer is empty, there is nothing waiting to be transmitted.
+      * Mark the transmit complete. */
++    s->transmitting = false;
+     s->USART_SR_TC = 1;
+     stm32_uart_update_irq(s);
+   } else {
+@@ -221,6 +250,7 @@ static void stm32_uart_start_tx(Stm32Uart *s, uint32_t value) {
+    * progress.
+    */
+   s->USART_SR_TC = 0;
++  s->transmitting = true;
+ 
+   /* Write the character out. */
+   if (qemu_chr_fe_backend_open(&s->chr)){ 
+@@ -336,22 +366,7 @@ static void stm32_uart_tx_timer_expire(void *opaque) {
+   Stm32Uart *s = (Stm32Uart *)opaque;
+ 
+   stm32_uart_tx_complete(s);
+-}
+-
+-/* DMA tx delay */
+-static void stm32_uart_tx_dma_timer_expire(void *opaque) {
+-    Stm32Uart *s = (Stm32Uart *)opaque;
+-    uint64_t curr_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+-
+-    if (s->USART_CR3 & USART_CR3_DMAT_BIT) {
+-        qemu_set_irq(*stm32_DMA1_irq, 0x00000011);
+-        qemu_set_irq(*stm32_DMA1_irq, 0x00000000);
+-
+-        stm32_uart_tx_complete(s);
+-
+-        timer_mod(s->tx_dma_timer,  curr_time + s->ns_per_char);
+-    }
+-
++  stm32_dma_run_now();
+ }
+ 
+ /* CHAR DEVICE HANDLERS */
+@@ -406,16 +421,41 @@ uint32_t stm32_uart_baud_rate(void *opaque) {
+ 
+ static void stm32_uart_rx_next(Stm32Uart *s)
+ {
++  int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++
+   if (s->USART_SR_RXNE || !s->rx_count) {
+     return;
+   }
++  if (now < s->rx_free_at) {
++    timer_mod(s->rx_next_timer, s->rx_free_at);
++    return;
++  }
+   s->USART_RDR = s->rx_fifo[s->rx_head];
+   s->rx_head = (s->rx_head + 1) % sizeof(s->rx_fifo);
+   s->rx_count--;
+   s->USART_SR_RXNE = 1;
++  s->rx_active = true;
++  s->rx_free_at = now + s->ns_per_char;
++  /* If no more come, the line is idle. Half a byte's time longer than in the chip, for a byte that is late. */
++  timer_mod(s->rx_next_timer, s->rx_count ? s->rx_free_at : s->rx_free_at + s->ns_per_char / 2);
+   stm32_uart_update_irq(s);
+ }
+ 
++static void stm32_uart_rx_next_expire(void *opaque)
++{
++  Stm32Uart *s = (Stm32Uart *)opaque;
++
++  if (s->rx_count) {
++    stm32_uart_rx_next(s); /* or it waits until the program has read the one before */
++  } else if (s->rx_active) {
++    s->rx_active = false;
++    s->USART_SR_IDLE = 1;
++    s->sr_read_since_idle_set = false;
++    stm32_uart_update_irq(s);
++  }
++  stm32_dma_run_now();
++}
++
+ void stm32_uart_receive_fifo(void *opaque, const uint8_t *buf, int size)
+ {
+   Stm32Uart *s = (Stm32Uart *)opaque;
+@@ -453,11 +493,7 @@ void stm32_uart_receive(void *opaque, const uint8_t *buf, int size) {
+     stm32_uart_update_irq(s);
+   }
+ 
+-  if (s->USART_CR3 & USART_CR3_DMAR_BIT) {
+-    qemu_set_irq(*stm32_DMA1_irq, 0x00000010);
+-    qemu_set_irq(*stm32_DMA1_irq, 0x00000000);
+-  } else {
+-
++  {
+ #ifdef STM32_UART_NO_BAUD_DELAY
+     /* Do nothing - there is no delay before the module reports it can receive
+      * the next character. */
+@@ -481,10 +517,14 @@ static uint32_t stm32_uart_USART_SR_read(Stm32Uart *s) {
+   if (s->USART_SR_ORE) {
+     s->sr_read_since_ore_set = true;
+   }
++  if (s->USART_SR_IDLE) {
++    s->sr_read_since_idle_set = true;
++  }
+ 
+   return (s->USART_SR_TXE << USART_SR_TXE_BIT) |
+          (s->USART_SR_TC << USART_SR_TC_BIT) |
+          (s->USART_SR_RXNE << USART_SR_RXNE_BIT) |
++         (s->USART_SR_IDLE << USART_SR_IDLE_BIT) |
+          (s->USART_SR_ORE << USART_SR_ORE_BIT);
+ }
+ 
+@@ -513,6 +553,9 @@ static void stm32_uart_USART_DR_read(Stm32Uart *s, uint32_t *read_value) {
+       s->USART_SR_ORE = 0;
+     }
+   }
++  if (s->sr_read_since_idle_set) {
++    s->USART_SR_IDLE = 0;
++  }
+ 
+   if (!s->USART_CR1_UE) {
+     hw_error("Attempted to read from USART_DR while UART was disabled.");
+@@ -552,10 +595,9 @@ static void stm32_uart_USART_DR_write(Stm32Uart *s, uint32_t new_value) {
+ 
+   stm32_uart_check_tx_pin(s);
+ 
+-  if (s->USART_SR_TC) {
+-    /* If the Transmission Complete bit is set, it means the USART is not
+-     * currently transmitting.  This means, a transmission can immediately
+-     * start.
++  if (!s->transmitting) {
++    /* The USART is not currently transmitting, so a transmission can
++     * immediately start.
+      */
+     stm32_uart_start_tx(s, write_value);
+   } else {
+@@ -618,14 +660,7 @@ static void stm32_uart_USART_CR3_write(Stm32Uart *s, uint32_t new_value,
+ 
+   s->USART_CR3 = new_value & 0x000007ff;
+ 
+-  if (s->USART_CR3 & USART_CR3_DMAT_BIT) {
+-#ifdef STM32_UART_NO_BAUD_DELAY
+-    printf("Warning: Tx inturrupt does not work without uart delay!\n");
+-#else
+-    uint64_t curr_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+-    timer_mod(s->tx_dma_timer, curr_time + s->ns_per_char);
+-#endif
+-  }
++  stm32_uart_update_dma(s);
+ }
+ 
+ static void stm32_uart_reset_enter(Object *obj, ResetType type){
+@@ -639,6 +674,13 @@ static void stm32_uart_reset_enter(Object *obj, ResetType type){
+   s->USART_SR_TC = 1;
+   s->USART_SR_RXNE = 0;
+   s->USART_SR_ORE = 0;
++  s->USART_SR_IDLE = 0;
++  s->sr_read_since_idle_set = false;
++  s->transmitting = false;
++  s->rx_active = false;
++  s->rx_free_at = 0;
++  timer_del(s->tx_timer);
++  timer_del(s->rx_next_timer);
+ 
+   // Do not initialize USART_DR - it is documented as undefined at reset
+   // and does not behave like normal registers.
+@@ -765,10 +807,7 @@ static void stm32_uart_init(Object *obj) {
+                              (QEMUTimerCB *)stm32_uart_rx_timer_expire, s);
+   s->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                              (QEMUTimerCB *)stm32_uart_tx_timer_expire, s);
+-#ifndef STM32_UART_NO_BAUD_DELAY
+-  s->tx_dma_timer = timer_new_ns(
+-      QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *)stm32_uart_tx_dma_timer_expire, s);
+-#endif
++  s->rx_next_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, stm32_uart_rx_next_expire, s);
+ 
+   /* Register handlers to handle updates to the USART's peripheral clock. */
+   /*clk_irq =
 diff --git a/hw/gpio/stm32_gpio.c b/hw/gpio/stm32_gpio.c
 index ee45968..86f1420 100644
 --- a/hw/gpio/stm32_gpio.c
@@ -161,8 +1645,69 @@ index ee45968..86f1420 100644
              break;
          case GPIOx_IDR_OFFSET:
              STM32_RO_REG(offset);
+diff --git a/hw/ssi/stm32_spi.c b/hw/ssi/stm32_spi.c
+index 9f88cc2..3f6dbd3 100644
+--- a/hw/ssi/stm32_spi.c
++++ b/hw/ssi/stm32_spi.c
+@@ -33,6 +33,9 @@
+ #define	R_CR1_SPE      (1 <<  6)
+ #define	R_CR2             (0x04 / 4)
+ 
++#define	R_CR2_RXDMAEN  (1 <<  0)
++#define	R_CR2_TXDMAEN  (1 <<  1)
++
+ #define	R_SR       (0x08 / 4)
+ #define	R_SR_RESET    0x0002
+ #define	R_SR_MASK     0x01FF
+@@ -64,6 +67,20 @@ typedef struct stm32_spi_state {
+     uint16_t regs[R_MAX];
+ } stm32_spi_state;
+ 
++/* One transfer out and one in at a time, whichever of the two channels has the priority */
++static void stm32_spi_update_dma(stm32_spi_state *s)
++{
++    int first = s->periph == STM32_SPI1 ? 2 : 4;
++    bool on = s->regs[R_CR1] & R_CR1_SPE;
++    bool in = on && (s->regs[R_CR2] & R_CR2_RXDMAEN) && (s->regs[R_SR] & R_SR_RXNE);
++
++    if (s->periph != STM32_SPI1 && s->periph != STM32_SPI2) {
++        return;
++    }
++    stm32_dma_request(first, s->periph, in);
++    stm32_dma_request(first + 1, s->periph, on && !in && (s->regs[R_CR2] & R_CR2_TXDMAEN));
++}
++
+ static uint64_t
+ stm32_spi_read(void *arg, hwaddr offset, unsigned size)
+ {
+@@ -82,6 +99,7 @@ stm32_spi_read(void *arg, hwaddr offset, unsigned size)
+     switch (offset) {
+     case R_DR:
+         s->regs[R_SR] &= ~R_SR_RXNE;
++        stm32_spi_update_dma(s);
+     }
+     return r;
+ }
+@@ -124,6 +142,9 @@ stm32_spi_write(void *arg, hwaddr addr, uint64_t data, unsigned size)
+         s->regs[R_CR1] = data;
+         break;
+     case R_DR:
++        if (!(s->regs[R_CR1] & R_CR1_DFF)) {
++            data &= 0xFF;
++        }
+         s->regs[R_SR] &= ~R_SR_TXE;
+         if (s->regs[R_SR] & R_SR_RXNE) {
+             s->regs[R_SR] |= R_SR_OVR;
+@@ -144,6 +165,7 @@ stm32_spi_write(void *arg, hwaddr addr, uint64_t data, unsigned size)
+             STM32_BAD_REG(addr, size);
+         }
+     }
++    stm32_spi_update_dma(s);
+ }
+ 
+ static const MemoryRegionOps stm32_spi_ops = {
 diff --git a/hw/timer/stm32_timer.c b/hw/timer/stm32_timer.c
-index d33b3ca..4496fb8 100644
+index d33b3ca..487689b 100644
 --- a/hw/timer/stm32_timer.c
 +++ b/hw/timer/stm32_timer.c
 @@ -61,6 +61,10 @@
@@ -324,7 +1869,7 @@ index d33b3ca..4496fb8 100644
  static void stm32_timer_update_safe(Stm32Timer *s)
  {
      ptimer_transaction_begin(s->timer);
-@@ -211,15 +256,19 @@ static void stm32_timer_update_safe(Stm32Timer *s)
+@@ -211,15 +256,24 @@ static void stm32_timer_update_safe(Stm32Timer *s)
      ptimer_transaction_commit(s->timer);
  }
  
@@ -347,13 +1892,18 @@ index d33b3ca..4496fb8 100644
 +static void stm32_timer_set_UIF(Stm32Timer *s)
 +{
 +    if (!(s->cr1 & TIMER_UDIS)) {
++        if ((s->dier & 0x100) && s->periph >= STM32_TIM1 && s->periph <= STM32_TIM4) { /* UDE */
++            static const int channels[] = { 5, 2, 3, 7 };
++
++            stm32_dma_request_once(channels[s->periph - STM32_TIM1]);
++        }
 +        s->sr |= 0x1;
 +        stm32_timer_update_irq(s);
 +    }
  }
  
  static void stm32_timer_tick(void *opaque)
-@@ -227,16 +276,10 @@ static void stm32_timer_tick(void *opaque)
+@@ -227,16 +281,10 @@ static void stm32_timer_tick(void *opaque)
      Stm32Timer *s = (Stm32Timer *)opaque;
      DPRINTF("%s Alarm raised\n", stm32_periph_name(s->periph));
      s->itr = 1;
@@ -373,7 +1923,7 @@ index d33b3ca..4496fb8 100644
  
      if (s->cr1 & 0x0060) /* CMS */
      {
-@@ -250,13 +293,11 @@ static void stm32_timer_tick(void *opaque)
+@@ -250,13 +298,11 @@ static void stm32_timer_tick(void *opaque)
          }
      }
  
@@ -390,7 +1940,7 @@ index d33b3ca..4496fb8 100644
      }
  }
  
-@@ -364,12 +405,13 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+@@ -364,12 +410,13 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          break;
      case TIMER_DIER_OFFSET:
          s->dier = value & 0x5F5F;
@@ -407,7 +1957,7 @@ index d33b3ca..4496fb8 100644
          DPRINTF("%s sr = %x\n", stm32_periph_name(s->periph), s->sr);
          break;
      case TIMER_EGR_OFFSET:
-@@ -380,9 +422,13 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+@@ -380,9 +427,13 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          }
          if (value & 0x1) {
               /* UG bit - reload count */
@@ -422,7 +1972,7 @@ index d33b3ca..4496fb8 100644
          }
          DPRINTF("%s egr = %x\n", stm32_periph_name(s->periph), s->egr);
          break;
-@@ -409,16 +455,16 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
+@@ -409,16 +460,16 @@ static void stm32_timer_write(void * opaque, hwaddr offset,
          ptimer_transaction_begin(s->timer);
          stm32_timer_freq(s);
          ptimer_transaction_commit(s->timer);
@@ -445,7 +1995,7 @@ index d33b3ca..4496fb8 100644
          qemu_set_irq( s->sync_irq[0], (0xD00000|  ((clk_freq & 0x3FFFF )<<2)));
          stm32_timer_sync_duty(s, 0, s->ccr1);
          stm32_timer_sync_duty(s, 1, s->ccr2);
-@@ -497,8 +543,20 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
+@@ -497,8 +548,20 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
      stm32_rcc_set_periph_clk_irq(s->stm32_rcc, s->periph, clk_irq[0]);
  
  
@@ -467,7 +2017,7 @@ index d33b3ca..4496fb8 100644
      s->cr1   = 0;
      s->dier  = 0;
      s->sr    = 0;
-@@ -508,10 +566,12 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
+@@ -508,10 +571,12 @@ static void stm32_timer_realize(DeviceState *dev, Error **errp)
      s->ccer  = 0;
      s->psc   = 0;
      s->arr   = 0;
@@ -480,7 +2030,7 @@ index d33b3ca..4496fb8 100644
  }
  
  static int stm32_timer_pre_save(void *opaque)
-@@ -577,6 +637,7 @@ static void stm32_timer_class_init(ObjectClass *klass, void *data)
+@@ -577,6 +642,7 @@ static void stm32_timer_class_init(ObjectClass *klass, void *data)
      //dc->no_user = 1;
      dc->vmsd = &vmstate_stm32;
      dc->realize = stm32_timer_realize;
@@ -489,7 +2039,7 @@ index d33b3ca..4496fb8 100644
      
  }
 diff --git a/include/hw/arm/stm32.h b/include/hw/arm/stm32.h
-index 0482387..d467d35 100644
+index 0482387..09b8748 100644
 --- a/include/hw/arm/stm32.h
 +++ b/include/hw/arm/stm32.h
 @@ -332,6 +332,9 @@ uint32_t stm32_rcc_get_periph_freq(
@@ -502,7 +2052,20 @@ index 0482387..d467d35 100644
  uint32_t stm32_rcc_get_rtc_freq(
          Stm32Rcc *s);
  
-@@ -472,6 +475,7 @@ void stm32_uart_set_id(Stm32Uart *uart, int uart_num);
+@@ -430,7 +433,11 @@ typedef struct stm32_dma stm32_dma;
+ 
+ #define TYPE_STM32_DMA "stm32_dma"
+ #define STM32_DMA(obj) OBJECT_CHECK(stm32_dma, (obj), TYPE_STM32_DMA)
+-extern qemu_irq *stm32_DMA1_irq;
++/* What the peripherals use to ask for transfers, see stm32_dma.c */
++void stm32_dma_request(int channel, stm32_periph_t from, bool asks);
++void stm32_dma_request_once(int channel);
++void stm32_dma_run_now(void);
++bool stm32_dma_interrupts(int channel);
+ 
+ /* I2C */
+ typedef struct stm32_i2c_state stm32_i2c_state;
+@@ -472,6 +479,7 @@ void stm32_uart_set_id(Stm32Uart *uart, int uart_num);
  
  void stm32_timer_set_gpio(Stm32Timer *tim, Stm32Gpio** gpio);
  void stm32_timer_set_rcc(Stm32Timer *tim, Stm32Rcc* rcc);
