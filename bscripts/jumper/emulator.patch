@@ -1197,7 +1197,7 @@ index 221301e..7b17363 100644
        switch (cfg & 0x0FFF)
        {
 diff --git a/hw/arm/stm32_i2c.c b/hw/arm/stm32_i2c.c
-index ca3cf24..bda17d5 100644
+index ca3cf24..edb36e0 100644
 --- a/hw/arm/stm32_i2c.c
 +++ b/hw/arm/stm32_i2c.c
 @@ -133,6 +133,17 @@ typedef struct stm32_i2c_state {
@@ -1218,7 +1218,23 @@ index ca3cf24..bda17d5 100644
      int new_err_irq_level = 0;
      if (s->regs[R_I2C_CR2] & R_I2C_CR2_ITERREN_BIT) {
          new_err_irq_level =  (s->regs[R_I2C_SR1]  & R_I2C_SR1_BERR_BIT)
-@@ -220,6 +231,9 @@ static void stm32_i2c_byte_done(void *opaque)
+@@ -197,6 +208,15 @@ static void stm32_i2c_receive(stm32_i2c_state *s)
+     }
+ }
+ 
++static void stm32_i2c_stop(stm32_i2c_state *s);
++
++/* A sender stops as soon as its last byte has gone. A receiver first has its bytes read. */
++static bool stm32_i2c_stops_now(stm32_i2c_state *s)
++{
++    return s->needstop && !timer_pending(s->byte_timer) &&
++           ((s->regs[R_I2C_SR2] & R_I2C_SR2_TRA_BIT) || (s->regs[R_I2C_SR1] & R_I2C_SR1_AF_BIT));
++}
++
+ static int64_t stm32_i2c_byte_ns(stm32_i2c_state *s)
+ {
+     uint32_t freq = (s->regs[R_I2C_CR2] & 0x3f) * 1000000;
+@@ -220,8 +240,14 @@ static void stm32_i2c_byte_done(void *opaque)
  {
      stm32_i2c_state *s = opaque;
  
@@ -1227,8 +1243,13 @@ index ca3cf24..bda17d5 100644
 +    }
      s->regs[R_I2C_SR1] |= s->done;
      s->done = 0;
++    if (stm32_i2c_stops_now(s)) {
++        stm32_i2c_stop(s);
++    }
      stm32_i2c_update_irq(s);
-@@ -311,9 +325,6 @@ stm32_i2c_read(void *arg, hwaddr offset, unsigned size)
+ }
+ 
+@@ -311,9 +337,6 @@ stm32_i2c_read(void *arg, hwaddr offset, unsigned size)
             stm32_i2c_receive(s);
             stm32_i2c_update_irq(s);
         break;
@@ -1238,7 +1259,17 @@ index ca3cf24..bda17d5 100644
      }
      if(s->needstop){ 
          stm32_i2c_stop(s);
-@@ -373,8 +384,14 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
+@@ -365,6 +388,9 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
+         }
+         if(data & R_I2C_CR1_STOP_BIT){
+             s->needstop = 1; 
++            if (stm32_i2c_stops_now(s)) {
++                stm32_i2c_stop(s);
++            }
+         }
+         if ((data & R_I2C_CR1_PE_BIT) == 0) {//Peripheral enable
+             s->regs[R_I2C_SR1] = 0;
+@@ -373,8 +399,14 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
          break;
      case R_I2C_DR:
          if (s->regs[R_I2C_SR1] & R_I2C_SR1_SB_BIT) {
@@ -1255,7 +1286,7 @@ index ca3cf24..bda17d5 100644
                 s->regs[R_I2C_SR2] &= ~R_I2C_SR2_TRA_BIT;
                 s->regs[R_I2C_SR1] &= ~(R_I2C_SR1_RxNE_BIT | R_I2C_SR1_BTF_BIT);
                 stm32_i2c_byte_start(s, R_I2C_SR1_ADDR_BIT);
-@@ -387,14 +404,18 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
+@@ -387,14 +419,18 @@ stm32_i2c_write(void *arg, hwaddr offset, uint64_t data, unsigned size)
             }
          }
          else{
@@ -1276,7 +1307,7 @@ index ca3cf24..bda17d5 100644
  
      default:
          if (offset < ARRAY_SIZE(s->regs)) {
-@@ -419,6 +440,13 @@ stm32_i2c_reset_enter(Object *obj, ResetType type)
+@@ -419,6 +455,13 @@ stm32_i2c_reset_enter(Object *obj, ResetType type)
  //    s->regs[R_SR] = R_SR_RESET;
        s->clrseq = 0;
        s->needstop = 0;
